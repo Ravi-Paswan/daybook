@@ -136,15 +136,16 @@ app or use it offline, so use one of the hosting options for everyday use.
 2. **Authentication → URL Configuration**: set **Site URL** to `https://day-book.dev` and add these
    **Redirect URLs**: `https://day-book.dev/**` and `http://localhost:8080/**`.
 3. The project address and publishable key live in `js/core/sync-config.js` (both are safe to publish).
-4. **AI meal estimates** (optional; uses your Claude API key and is billed per estimate):
-   1. Create an API key at https://platform.claude.com, under **API keys**. You need to add some credit first.
-   2. In Supabase, open **Edge Functions → Secrets**. Add `ANTHROPIC_API_KEY` with your key, and optionally
-      `ALLOWED_EMAILS` (your email, so nobody else who signs up can spend your credit).
-   3. Open **Edge Functions → Deploy a new function → Via Editor**. Name it `estimate-food`, paste
-      `supabase/functions/estimate-food/index.ts`, and deploy. Then, in the function's **Details**, switch
-      **Verify JWT** off (the function checks the sign-in itself).
-   The meal editor then fills calories, protein, carbs, fat and the healthy rating from the meal name,
-   the portion and the photo. Turn it off in Settings → Account & sync.
+4. **AI meal estimates** (optional, free, using Google Gemini's free tier):
+   1. Create a free API key at https://aistudio.google.com/apikey (sign in with Google, no card needed).
+   2. In Supabase, open **Edge Functions → Secrets**. Add GEMINI_API_KEY with your key, and
+      ALLOWED_EMAILS with your email, so nobody else who signs up can use up your free quota.
+   3. Open **Edge Functions → Deploy a new function → Via Editor**. Name it estimate-food, paste
+      supabase/functions/estimate-food/index.ts, and deploy. Then switch **JWT verification** off in the
+      function's settings (the function checks the sign-in itself).
+   The meal editor then fills calories, protein, carbs, fat and the healthy rating from the meal name, the
+   portion and the photo. On the free tier, Google may use what's sent (meal text and photos) to improve
+   its products. Turn auto-fill off in Settings → Account & sync.
 5. Test locally without Supabase: `python tools/sync_test.py` (two simulated devices against
    `tools/mock_supabase.py`).
 ## Keyboard shortcuts
