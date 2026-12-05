@@ -382,3 +382,13 @@
   .food-page .food-freq-chip,
   .food-page .food-entry-main { transition: none; }
 }
+
+/* AI estimate row (meal editor) */
+.food-sheet .food-ai { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--s-2) var(--s-3); margin-top: calc(-1 * var(--s-1)); }
+.food-sheet .food-ai .btn { flex: none; }
+.food-sheet .food-ai-status { flex: 1 1 220px; min-width: 0; font-size: var(--fs-sm); color: var(--text-2); white-space: pre-line; padding-top: 6px; }
+.food-sheet .food-ai-status:empty { display: none; }
+.food-sheet .food-ai-status.is-error { color: var(--danger); }
+.food-sheet .food-ai.is-busy .food-ai-status { animation: food-ai-pulse 1.2s ease-in-out infinite; }
+@keyframes food-ai-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .food-sheet .food-ai.is-busy .food-ai-status { animation: none; } }

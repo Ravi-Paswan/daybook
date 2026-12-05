@@ -22,6 +22,7 @@ import { h, mount, icon, button, iconChip, pageHeader, emptyState, dateNav, open
 import { imagePicker, thumb, deleteImage } from '../core/images.js';
 import { lineChart, donutChart } from '../core/charts.js';
 import { removeWithUndo } from '../core/undo.js';
+import * as sync from '../core/sync.js';
 
 const ID = 'food';
 const TITLE = 'Food';
@@ -258,6 +259,7 @@ function openEditor(record = null, opts = {}) {
     time: time0,
     meal: (record && record.meal) || opts.meal || guessMeal(time0 || nowTime()),
     title: (record && record.title) || '',
+    portion: (record && record.portion) || '',
     calories: num(record && record.calories),
     protein: num(record && record.protein),
     carbs: num(record && record.carbs),
@@ -265,6 +267,7 @@ function openEditor(record = null, opts = {}) {
     quality: (record && QUALITY_BY_ID[record.quality] && record.quality) || null,
     photoId: (record && record.photoId) || null,
     note: (record && record.note) || '',
+    ai: (record && record.ai) || null,
   };
   const originalPhoto = isNew ? null : draft.photoId;
   const added = new Set(); // photo ids picked in this editor session
@@ -299,6 +302,7 @@ function openEditor(record = null, opts = {}) {
       draft.title = e.target.value;
       titleField.setError(null);
       maybePrefill();
+      scheduleAuto();
     },
   });
   const titleField = field('What did you eat?', titleIn, { required: true });
@@ -311,6 +315,9 @@ function openEditor(record = null, opts = {}) {
     { key: 'fat', label: 'Fat', unit: 'g' },
   ];
   const macro = {};
+  // Who filled each number: null (empty) | 'saved' | 'past' (same meal last time) | 'ai' | 'user'.
+  const filledBy = {};
+  for (const d of macroDefs) filledBy[d.key] = draft[d.key] === null ? null : 'saved';
   for (const d of macroDefs) {
     const inp = input({
       type: 'number',
@@ -320,6 +327,7 @@ function openEditor(record = null, opts = {}) {
       onInput: (e) => {
         draft[d.key] = toNumber(e.target.value);
         macro[d.key].field.setError(null);
+        filledBy[d.key] = e.target.value === '' ? null : 'user';
       },
     });
     const control = h('div.input-affix', { onClick: (e) => { if (e.target !== inp) inp.focus(); } }, inp, h('span.affix', { 'aria-hidden': 'true' }, d.unit));
@@ -345,6 +353,7 @@ function openEditor(record = null, opts = {}) {
       if (v !== null && draft[d.key] === null && !macro[d.key].inp.value) {
         draft[d.key] = v;
         macro[d.key].inp.value = String(v);
+        filledBy[d.key] = 'past';
         filled.push(d.key);
       }
     }
@@ -356,6 +365,113 @@ function openEditor(record = null, opts = {}) {
     if (filled.length) {
       const parts = macroParts(past);
       titleField.setHint(`Filled in from last time${parts.length ? ` · ${parts.join(' · ')}` : ''}`);
+    }
+  }
+
+  // ---- portion + AI estimate
+  const portionIn = input({
+    value: draft.portion,
+    placeholder: 'e.g. 2 rotis + 1 bowl dal, 250 g, 1 plate',
+    autocomplete: 'off',
+    maxlength: '140',
+    enterkeyhint: 'done',
+    'data-testid': 'food-portion',
+    onInput: (e) => {
+      draft.portion = e.target.value;
+      scheduleAuto();
+    },
+  });
+  const portionField = field('How much?', portionIn, { hint: 'Size or weight helps the AI estimate.' });
+  const aiStatus = h('div.food-ai-status', { role: 'status', 'aria-live': 'polite' });
+  const aiBtn = button({ label: 'Estimate with AI', icon: 'sparkles', variant: 'secondary', size: 'sm', 'data-testid': 'food-ai', onClick: () => runEstimate({ manual: true }) });
+  const aiRow = h('div.food-ai', aiBtn, aiStatus);
+  let aiSeq = 0;
+  let aiKeyDone = '';
+  let aiTimer = 0;
+  let sheetOpen = true;
+  const aiKey = () => [lower(draft.title), lower(draft.portion), draft.photoId || ''].join('|');
+  function showAi(text, kind = 'info') {
+    aiStatus.className = `food-ai-status is-${kind}`;
+    aiStatus.textContent = text || '';
+  }
+  function describeAi(r) {
+    const parts = [`AI estimate · ${r.confidence || 'medium'} confidence`];
+    if (r.portion) parts.push(`assumed ${r.portion}`);
+    return parts.join(' · ') + (r.breakdown ? `\n${r.breakdown}` : '');
+  }
+  if (draft.ai) showAi(describeAi(draft.ai));
+  /** Auto-estimate after a pause in typing, only while the numbers are empty or were filled by the AI. */
+  function scheduleAuto(delay = 1400) {
+    clearTimeout(aiTimer);
+    if (!getSettings().aiAutoEstimate || !sync.isSignedIn()) return;
+    aiTimer = setTimeout(() => {
+      if (!sheetOpen) return;
+      const free = macroDefs.every((d) => filledBy[d.key] === null || filledBy[d.key] === 'ai');
+      const enough = lower(draft.title).length >= 3 || !!draft.photoId;
+      if (free && enough && aiKey() !== aiKeyDone) runEstimate({ manual: false });
+    }, delay);
+  }
+  async function photoPayload() {
+    if (!draft.photoId) return undefined;
+    try {
+      const rec = await db.get('files', draft.photoId);
+      if (!rec || !(rec.blob instanceof Blob) || rec.blob.size > 2_000_000) return undefined;
+      return { data: await sync.blobToBase64(rec.blob), media_type: rec.blob.type || rec.type || 'image/jpeg' };
+    } catch {
+      return undefined;
+    }
+  }
+  async function runEstimate({ manual }) {
+    clearTimeout(aiTimer);
+    if (!sync.isSignedIn()) {
+      if (manual) showAi('Sign in under Settings → Account & sync to use AI estimates.', 'error');
+      return;
+    }
+    if (!draft.title.trim() && !draft.photoId) {
+      if (manual) {
+        titleField.setError('Describe the meal first');
+        titleIn.focus();
+      }
+      return;
+    }
+    const seq = ++aiSeq;
+    aiKeyDone = aiKey();
+    aiBtn.disabled = true;
+    aiRow.classList.add('is-busy');
+    showAi('Estimating…');
+    try {
+      const r = await sync.callFunction('estimate-food', {
+        title: draft.title.trim(),
+        portion: draft.portion.trim(),
+        meal: draft.meal,
+        notes: draft.note.trim().slice(0, 300),
+        image: await photoPayload(),
+      });
+      if (seq !== aiSeq || !sheetOpen) return;
+      for (const d of macroDefs) {
+        const v = num(Number(r && r[d.key]));
+        if (v === null || v < 0) continue;
+        if (!manual && filledBy[d.key] !== null && filledBy[d.key] !== 'ai') continue; // never overwrite your own numbers
+        draft[d.key] = Math.round(v);
+        macro[d.key].inp.value = String(Math.round(v));
+        macro[d.key].field.setError(null);
+        filledBy[d.key] = 'ai';
+      }
+      if (r && QUALITY_BY_ID[r.quality] && (!draft.quality || manual)) {
+        draft.quality = r.quality;
+        qualityChips.setValue(r.quality);
+      }
+      draft.ai = { confidence: (r && r.confidence) || null, portion: (r && r.portion) || '', breakdown: (r && r.breakdown) || '' };
+      showAi(describeAi(draft.ai), 'done');
+    } catch (err) {
+      if (seq !== aiSeq) return;
+      aiKeyDone = ''; // allow a retry
+      showAi(err && err.offline ? 'You’re offline. Fill in the numbers yourself, or try again later.' : (err && err.message) || 'Couldn’t estimate this meal.', 'error');
+    } finally {
+      if (seq === aiSeq) {
+        aiBtn.disabled = false;
+        aiRow.classList.remove('is-busy');
+      }
     }
   }
 
@@ -381,6 +497,7 @@ function openEditor(record = null, opts = {}) {
     added.add(id);
     draft.photoId = id;
     renderPhoto();
+    scheduleAuto(300);
   }
   function removePhoto() {
     const prev = draft.photoId;
@@ -425,7 +542,9 @@ function openEditor(record = null, opts = {}) {
     field('Meal', mealSeg),
     titleField,
     datalist,
+    portionField,
     h('div.food-macro-grid', macroDefs.map((d) => macro[d.key].field)),
+    aiRow,
     field('How healthy was it?', qualityChips),
     field('Photo', photoBox),
     field('Note', noteIn),
@@ -491,6 +610,8 @@ function openEditor(record = null, opts = {}) {
       return confirmDialog({ title: isNew ? 'Discard this meal?' : 'Discard changes?', message: 'What you entered won’t be saved.', confirmLabel: 'Discard', cancelLabel: 'Keep editing' });
     },
     onClose: (result) => {
+      sheetOpen = false;
+      clearTimeout(aiTimer);
       // Cancelled or deleted: photos picked in this session were never saved with the meal.
       if (!result) for (const id of added) deleteImage(id).catch(() => {});
     },
@@ -516,6 +637,7 @@ function openEditor(record = null, opts = {}) {
             time: draft.time || '',
             meal: draft.meal || guessMeal(draft.time),
             title: draft.title.trim().replace(/\s+/g, ' '),
+            portion: draft.portion.trim(),
             calories: draft.calories,
             protein: draft.protein,
             carbs: draft.carbs,
@@ -523,6 +645,7 @@ function openEditor(record = null, opts = {}) {
             quality: draft.quality || null,
             photoId: draft.photoId || null,
             note: draft.note.trim(),
+            ai: draft.ai && macroDefs.some((d) => filledBy[d.key] === 'ai') ? draft.ai : null,
           };
           if (isNew && record) for (const k of Object.keys(record)) if (!(k in out) && k !== 'sample') out[k] = record[k];
           const saved = await db.put(STORE, out);
@@ -548,6 +671,7 @@ async function relog(food, date) {
     time,
     meal,
     title: food.title,
+    portion: food.portion || '',
     calories: num(food.calories),
     protein: num(food.protein),
     carbs: num(food.carbs),

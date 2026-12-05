@@ -496,6 +496,32 @@ export async function handleAuthRedirect() {
   }
 }
 
+// -------------------------------------------------------------------------------------------- functions
+
+/** Is a signed-in session available (for features that call Edge Functions, e.g. AI estimates)? */
+export function isSignedIn() {
+  return !!session;
+}
+
+/** Blob → base64 (no data: prefix), for sending photos to an Edge Function. */
+export { blobToBase64 };
+
+/**
+ * POST to a Supabase Edge Function as the signed-in user. → parsed JSON.
+ * Throws SyncError with a user-facing message (err.offline / err.status / err.code === 'signed_out').
+ */
+export async function callFunction(name, body) {
+  if (!status.configured || !session) throw new SyncError('Sign in under Settings → Account & sync to use this.', { code: 'signed_out' });
+  try {
+    return await http(`/functions/v1/${encodeURIComponent(name)}`, { method: 'POST', body });
+  } catch (err) {
+    if (err instanceof SyncError && err.status === 404) {
+      throw new SyncError('This feature isn’t set up on the server yet.', { status: 404, code: 'not_deployed' });
+    }
+    throw err;
+  }
+}
+
 // -------------------------------------------------------------------------------------------- sync core
 
 let running = null;

@@ -1198,6 +1198,9 @@ async function render(root, ctx) {
             button({ label: 'Keep them — restore here', variant: 'secondary', size: 'sm', onClick: (ev) => withBusy(ev.currentTarget, () => sync.resolveMassDelete(false)) })))) : null,
       st.notice ? h('div.settings-sync-msg.is-success', icon('check-circle', { size: 18 }), h('span', st.notice)) : null,
       h('p.text-sm.subtle', 'Everything you log here uploads automatically and appears on your other devices within seconds. Offline? Changes wait on this device and upload later.'),
+      h('label.settings-check',
+        h('input', { type: 'checkbox', checked: getSettings().aiAutoEstimate !== false, 'data-testid': 'ai-auto', onChange: (e) => save(b, { aiAutoEstimate: e.target.checked }) }),
+        h('span', '✨ Fill in calories, protein, carbs and fat automatically with AI when you log a meal')),
       h('div.settings-sync-actions',
         button({ label: 'Sync now', icon: 'refresh', variant: 'secondary', 'data-fk': 'sync-now', 'data-testid': 'sync-now', onClick: (ev) => withBusy(ev.currentTarget, () => sync.syncNow()) }),
         button({

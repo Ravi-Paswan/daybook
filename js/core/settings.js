@@ -109,6 +109,7 @@ export const DEFAULT_SETTINGS = {
   },
   lastBackupAt: null,
   backupReminderDays: 7,
+  aiAutoEstimate: true, // fill meal nutrition with AI as you type (needs sign-in)
 };
 
 const THEME_KEY = 'daybook.theme';
