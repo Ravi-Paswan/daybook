@@ -492,6 +492,7 @@ function columnsFor(store) {
         { key: 'protein', label: 'Protein (g)' },
         { key: 'carbs', label: 'Carbs (g)' },
         { key: 'fat', label: 'Fat (g)' },
+        { key: 'sugar', label: 'Sugar (g)' },
         { label: 'Quality', value: (r) => cap(r.quality) },
         { key: 'note', label: 'Note' },
       ];

@@ -1200,7 +1200,7 @@ async function render(root, ctx) {
       h('p.text-sm.subtle', 'Everything you log here uploads automatically and appears on your other devices within seconds. Offline? Changes wait on this device and upload later.'),
       h('label.settings-check',
         h('input', { type: 'checkbox', checked: getSettings().aiAutoEstimate !== false, 'data-testid': 'ai-auto', onChange: (e) => save(b, { aiAutoEstimate: e.target.checked }) }),
-        h('span', '✨ Fill in calories, protein, carbs and fat automatically with AI when you log a meal')),
+        h('span', '✨ Fill in calories, protein, carbs, fat and sugar automatically with AI when you log a meal')),
       h('div.settings-sync-actions',
         button({ label: 'Sync now', icon: 'refresh', variant: 'secondary', 'data-fk': 'sync-now', 'data-testid': 'sync-now', onClick: (ev) => withBusy(ev.currentTarget, () => sync.syncNow()) }),
         button({

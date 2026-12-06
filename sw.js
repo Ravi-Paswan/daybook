@@ -19,7 +19,7 @@
  * All paths are relative to this file, so the app works from a sub-folder (e.g. GitHub Pages).
  */
 
-const VERSION = '4';
+const VERSION = '5';
 const CACHE = `daybook-v${VERSION}`;
 const NAV_TIMEOUT_MS = 4000;
 

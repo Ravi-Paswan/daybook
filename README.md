@@ -26,7 +26,7 @@ There's no account, no subscription, no ads and no tracking. Your journal lives 
 | Area | What you get |
 |---|---|
 | **Today** | Your home screen: a day-score ring for your goals, your logging streak, one-tap quick logs, a water tracker, a card for every area, and a reflection journal (mood, energy, sleep, intention, wins, gratitude) that saves as you type. It also brings back something you learned a week, a month or a year ago. |
-| **Food** | Breakfast, lunch, dinner and snacks with calories, protein, carbs and fat, a photo and a "how healthy" tag. Calorie and protein rings, water in glasses and litres, one-tap re-logging of your frequent foods, and 7- or 30-day trends. |
+| **Food** | Breakfast, lunch, dinner and snacks with calories, protein, carbs, fat and sugar, a photo and a "how healthy" tag. Calorie and protein rings, water in glasses and litres, one-tap re-logging of your frequent foods, and 7- or 30-day trends. |
 | **Learning** | Capture what you learned with a one-line takeaway, source, category and tags. Built-in spaced repetition (Again / Hard / Good) helps it stick, and the library shows your categories, top tags and an activity heatmap. |
 | **Training** | Workouts with sets × reps × weight, duration, intensity and distance. Personal records and estimated 1-rep max, exercise progress charts, steps and body weight, a weekly-minutes goal, and "repeat a past workout". |
 | **Expenses** | Expenses and income by category and payment method, monthly budgets (overall and per category), a daily spend chart, search, and CSV export. |
@@ -143,7 +143,7 @@ app or use it offline, so use one of the hosting options for everyday use.
    3. Open **Edge Functions → Deploy a new function → Via Editor**. Name it estimate-food, paste
       supabase/functions/estimate-food/index.ts, and deploy. Then switch **JWT verification** off in the
       function's settings (the function checks the sign-in itself).
-   The meal editor then fills calories, protein, carbs, fat and the healthy rating from the meal name, the
+   The meal editor then fills calories, protein, carbs, fat, sugar and the healthy rating from the meal name, the
    portion and the photo. On the free tier, Google may use what's sent (meal text and photos) to improve
    its products. Turn auto-fill off in Settings → Account & sync.
 5. Test locally without Supabase: `python tools/sync_test.py` (two simulated devices against

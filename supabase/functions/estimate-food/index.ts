@@ -2,7 +2,7 @@
 //
 // POST { title, portion?, meal?, notes?, image?: { data: <base64>, media_type } }
 //   with the signed-in user's session:  Authorization: Bearer <access token>,  apikey: <publishable key>
-// → 200 { title, calories, protein, carbs, fat, quality, confidence, portion, breakdown }   (422 when a photo shows no food)
+// → 200 { title, calories, protein, carbs, fat, sugar, quality, confidence, portion, breakdown }   (422 when a photo shows no food)
 //
 // Secrets (Supabase → Edge Functions → Secrets):
 //   GEMINI_API_KEY     required — free key from https://aistudio.google.com/apikey (never sent to the browser)
@@ -32,12 +32,13 @@ const SCHEMA = {
     protein: { type: "number", description: "Grams of protein for the whole portion" },
     carbs: { type: "number", description: "Grams of carbohydrate for the whole portion" },
     fat: { type: "number", description: "Grams of fat for the whole portion" },
+    sugar: { type: "number", description: "Grams of total sugars (natural + added) for the whole portion; part of carbs" },
     quality: { type: "string", enum: ["great", "ok", "poor"], description: "How healthy the meal is overall" },
     confidence: { type: "string", enum: ["low", "medium", "high"] },
     portion: { type: "string", description: "The portion you assumed, short, e.g. '2 rotis + 1 bowl dal (~350 g)'" },
     breakdown: { type: "string", description: "One short line splitting the estimate by item, e.g. 'Roti x2 ≈ 240 kcal · Dal ≈ 180 kcal'" },
   },
-  required: ["is_food", "title", "calories", "protein", "carbs", "fat", "quality", "confidence", "portion", "breakdown"],
+  required: ["is_food", "title", "calories", "protein", "carbs", "fat", "sugar", "quality", "confidence", "portion", "breakdown"],
 };
 
 const INSTRUCTIONS = `You estimate the nutrition of a meal someone logged in their food journal.
@@ -48,7 +49,7 @@ Quality: "great" = mostly whole foods, good protein or fibre, moderate oil and s
 Round calories to the nearest 5 and grams to whole numbers. Be realistic rather than optimistic. Keep "portion" and "breakdown" under 120 characters each.
 With only a photo, identify every item on the plate, judge the portion from the plate, bowl, cutlery and hand sizes, and name the meal in "title" the way a person would log it (e.g. "Chicken biryani with raita"). When a meal name was typed, keep it as the title (you may fix spelling).
 If the photo clearly shows no food or drink, set is_food to false and the numbers to 0.
-Reply with ONLY a JSON object with exactly these keys: is_food (boolean), title (string, max 60 characters), calories (integer kcal), protein, carbs, fat (grams), quality ("great"|"ok"|"poor"), confidence ("low"|"medium"|"high"), portion (string), breakdown (string).`;
+Reply with ONLY a JSON object with exactly these keys: is_food (boolean), title (string, max 60 characters), calories (integer kcal), protein, carbs, fat, sugar (grams; sugar = total sugars and never more than carbs), quality ("great"|"ok"|"poor"), confidence ("low"|"medium"|"high"), portion (string), breakdown (string).`;
 
 class GeminiError extends Error {
   constructor(message: string, public status: number) {
@@ -110,6 +111,14 @@ function extractJson(text: string) {
   }
 }
 
+/** Total sugars in grams, never more than the carbs it is part of. */
+function sugarOf(r: Record<string, unknown>) {
+  const s = Number(r.sugar);
+  const c = Number(r.carbs);
+  if (!Number.isFinite(s) || s < 0 || s > 4000) return null;
+  return Math.round(Number.isFinite(c) && c >= 0 ? Math.min(s, c) : s);
+}
+
 function clean(r: Record<string, unknown>) {
   const n = (v: unknown, max: number) => {
     const x = Number(v);
@@ -123,6 +132,7 @@ function clean(r: Record<string, unknown>) {
     protein: n(r.protein, 2000),
     carbs: n(r.carbs, 4000),
     fat: n(r.fat, 2000),
+    sugar: sugarOf(r),
     quality: pick(r.quality, ["great", "ok", "poor"], "ok"),
     confidence: pick(r.confidence, ["low", "medium", "high"], "medium"),
     portion: String(r.portion ?? "").slice(0, 160),

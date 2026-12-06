@@ -125,12 +125,13 @@ export function metricsForDay(date, data) {
   const trades = idx.trades.get(date) || [];
   const entered = idx.tradesEntered.get(date) || [];
 
-  let calories = 0, protein = 0, carbs = 0, fat = 0;
+  let calories = 0, protein = 0, carbs = 0, fat = 0, sugar = 0;
   for (const f of food) {
     calories += n0(f.calories);
     protein += n0(f.protein);
     carbs += n0(f.carbs);
     fat += n0(f.fat);
+    sugar += n0(f.sugar);
   }
 
   let trainingMinutes = 0, distance = 0, caloriesBurned = 0;
@@ -195,6 +196,7 @@ export function metricsForDay(date, data) {
     protein: round2(protein),
     carbs: round2(carbs),
     fat: round2(fat),
+    sugar: round2(sugar),
     meals: food.length,
     water,
     trainingMinutes: round2(trainingMinutes),

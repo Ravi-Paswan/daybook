@@ -8,7 +8,8 @@
 // - Trends cover the last 7 / 30 days ending today. Averages only count days that have data for that metric
 //   (calories: days with any kcal logged; protein likewise; water: days with ≥ 1 glass; meals/day: days with meals).
 //   The meal-quality donut only counts rated meals (the unrated count is noted under it).
-// - Colours: calories = --food, protein = --chart-1, carbs = --chart-4, fat = --chart-5 (always paired with labels).
+// - Colours: calories = --food, protein = --chart-1, carbs = --chart-4, fat = --chart-5, sugar = --chart-7 (always paired with labels).
+// - Sugar is part of carbs: shown as its own stat, never added to the energy split.
 // - Editor: photos picked in an editor that is cancelled are deleted; replacing/removing the photo of a saved meal
 //   deletes the old file on Save; deleting a meal passes its photo to removeWithUndo (deleted after the undo window).
 //   Dismissing (Esc / backdrop / ×) a form with unsaved edits asks "Discard?"; the Cancel button discards directly.
@@ -45,7 +46,7 @@ const QUALITY = [
 ];
 const QUALITY_BY_ID = Object.fromEntries(QUALITY.map((q) => [q.value, q]));
 
-const MACRO_COLORS = { protein: '--chart-1', carbs: '--chart-4', fat: '--chart-5' };
+const MACRO_COLORS = { protein: '--chart-1', carbs: '--chart-4', fat: '--chart-5', sugar: '--chart-7' };
 
 let trendDays = 7; // remembered across renders of the page
 
@@ -66,9 +67,9 @@ function guessMeal(time) {
 }
 
 function totals(list) {
-  const t = { calories: 0, protein: 0, carbs: 0, fat: 0, has: { calories: false, protein: false, carbs: false, fat: false } };
+  const t = { calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0, has: { calories: false, protein: false, carbs: false, fat: false, sugar: false } };
   for (const r of list) {
-    for (const k of ['calories', 'protein', 'carbs', 'fat']) {
+    for (const k of ['calories', 'protein', 'carbs', 'fat', 'sugar']) {
       const v = num(r[k]);
       if (v !== null) {
         t[k] += v;
@@ -82,7 +83,7 @@ function totals(list) {
 const kcal = (n) => `${fmtNumber(Math.round(n))} kcal`;
 const grams = (n) => `${fmtNumber(Math.round(n))} g`;
 
-/** '420 kcal · 18 g P' (+ carbs / fat when asked). */
+/** '420 kcal · 18 g P' (+ carbs / fat / sugar when asked). */
 function macroParts(r, { full = false } = {}) {
   const out = [];
   if (num(r.calories) !== null) out.push(kcal(r.calories));
@@ -90,6 +91,7 @@ function macroParts(r, { full = false } = {}) {
   if (full) {
     if (num(r.carbs) !== null) out.push(`${grams(r.carbs)} C`);
     if (num(r.fat) !== null) out.push(`${grams(r.fat)} F`);
+    if (num(r.sugar) !== null) out.push(`${grams(r.sugar)} sugar`);
   }
   return out;
 }
@@ -265,6 +267,7 @@ function openEditor(record = null, opts = {}) {
     protein: num(record && record.protein),
     carbs: num(record && record.carbs),
     fat: num(record && record.fat),
+    sugar: num(record && record.sugar),
     quality: (record && QUALITY_BY_ID[record.quality] && record.quality) || null,
     photoId: (record && record.photoId) || opts.photoId || null,
     note: (record && record.note) || '',
@@ -316,6 +319,7 @@ function openEditor(record = null, opts = {}) {
     { key: 'protein', label: 'Protein', unit: 'g' },
     { key: 'carbs', label: 'Carbs', unit: 'g' },
     { key: 'fat', label: 'Fat', unit: 'g' },
+    { key: 'sugar', label: 'Sugar', unit: 'g' },
   ];
   const macro = {};
   // Who filled each number: null (empty) | 'saved' | 'past' (same meal last time) | 'ai' | 'user'.
@@ -512,7 +516,7 @@ function openEditor(record = null, opts = {}) {
         h(
           'div.food-snap',
           imagePicker({ label: 'Snap or upload your meal', icon: 'camera', variant: 'secondary', onAdd: (id) => addPhoto(id) }),
-          h('p.food-snap-hint', sync.isSignedIn() && getSettings().aiAutoEstimate ? 'AI fills in the name, calories, protein, carbs and fat from the photo.' : 'Add a photo of what you ate.')
+          h('p.food-snap-hint', sync.isSignedIn() && getSettings().aiAutoEstimate ? 'AI fills in the name, calories, protein, carbs, fat and sugar from the photo.' : 'Add a photo of what you ate.')
         )
       );
     }
@@ -674,6 +678,7 @@ function openEditor(record = null, opts = {}) {
             protein: draft.protein,
             carbs: draft.carbs,
             fat: draft.fat,
+            sugar: draft.sugar,
             quality: draft.quality || null,
             photoId: draft.photoId || null,
             note: draft.note.trim(),
@@ -726,6 +731,7 @@ async function relog(food, date) {
     protein: num(food.protein),
     carbs: num(food.carbs),
     fat: num(food.fat),
+    sugar: num(food.sugar),
     quality: QUALITY_BY_ID[food.quality] ? food.quality : null,
     photoId: null,
     note: '',
@@ -879,7 +885,14 @@ async function render(root, ctx) {
       )
     );
 
-    // Macro split (energy share) + carbs / fat stats
+    // Macro split (energy share) + carbs / fat stats; sugar is part of carbs, so it's a stat but not a segment
+    const sugarStat = h(
+      'div.food-macro-stat',
+      { style: { '--seg': `var(${MACRO_COLORS.sugar})` } },
+      h('span.food-macro-label', h('span.food-macro-dot', { 'aria-hidden': 'true' }), 'Sugar'),
+      h('span.food-macro-value.num', t.has.sugar ? grams(t.sugar) : '—'),
+      h('span.food-macro-sub.num', t.has.sugar && t.has.carbs && t.carbs > 0 ? `${fmtPercent(Math.min(1, t.sugar / t.carbs), { decimals: 0 })} of carbs` : ' ')
+    );
     const eP = t.protein * 4;
     const eC = t.carbs * 4;
     const eF = t.fat * 9;
@@ -906,7 +919,8 @@ async function render(root, ctx) {
             h('span.food-macro-value.num', m.has ? grams(m.g) : '—'),
             h('span.food-macro-sub.num', eSum && m.has ? `${fmtPercent(m.e / eSum, { decimals: 0 })} of kcal` : ' ')
           )
-        )
+        ),
+        sugarStat
       )
     );
 
