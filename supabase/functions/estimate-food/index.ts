@@ -2,7 +2,7 @@
 //
 // POST { title, portion?, meal?, notes?, image?: { data: <base64>, media_type } }
 //   with the signed-in user's session:  Authorization: Bearer <access token>,  apikey: <publishable key>
-// → 200 { calories, protein, carbs, fat, quality, confidence, portion, breakdown }
+// → 200 { title, calories, protein, carbs, fat, quality, confidence, portion, breakdown }   (422 when a photo shows no food)
 //
 // Secrets (Supabase → Edge Functions → Secrets):
 //   GEMINI_API_KEY     required — free key from https://aistudio.google.com/apikey (never sent to the browser)
@@ -26,6 +26,8 @@ const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "ima
 const SCHEMA = {
   type: "object",
   properties: {
+    is_food: { type: "boolean", description: "false only when the photo clearly shows no food or drink" },
+    title: { type: "string", description: "Short everyday name of the meal, e.g. 'Dal rice with salad' (max 60 characters)" },
     calories: { type: "integer", description: "Total energy for the whole portion, kcal" },
     protein: { type: "number", description: "Grams of protein for the whole portion" },
     carbs: { type: "number", description: "Grams of carbohydrate for the whole portion" },
@@ -35,7 +37,7 @@ const SCHEMA = {
     portion: { type: "string", description: "The portion you assumed, short, e.g. '2 rotis + 1 bowl dal (~350 g)'" },
     breakdown: { type: "string", description: "One short line splitting the estimate by item, e.g. 'Roti x2 ≈ 240 kcal · Dal ≈ 180 kcal'" },
   },
-  required: ["calories", "protein", "carbs", "fat", "quality", "confidence", "portion", "breakdown"],
+  required: ["is_food", "title", "calories", "protein", "carbs", "fat", "quality", "confidence", "portion", "breakdown"],
 };
 
 const INSTRUCTIONS = `You estimate the nutrition of a meal someone logged in their food journal.
@@ -44,7 +46,9 @@ Estimate for the WHOLE portion described. When the portion is missing or vague, 
 Quantities like "2 roti", "1 bowl", "250 g", "a plate", "half" refer to the item next to them. If a photo is attached, use it to judge the items and portion size; the text wins where they disagree.
 Quality: "great" = mostly whole foods, good protein or fibre, moderate oil and sugar; "poor" = fried, very sugary or ultra-processed; otherwise "ok".
 Round calories to the nearest 5 and grams to whole numbers. Be realistic rather than optimistic. Keep "portion" and "breakdown" under 120 characters each.
-Reply with ONLY a JSON object with exactly these keys: calories (integer kcal), protein, carbs, fat (grams), quality ("great"|"ok"|"poor"), confidence ("low"|"medium"|"high"), portion (string), breakdown (string).`;
+With only a photo, identify every item on the plate, judge the portion from the plate, bowl, cutlery and hand sizes, and name the meal in "title" the way a person would log it (e.g. "Chicken biryani with raita"). When a meal name was typed, keep it as the title (you may fix spelling).
+If the photo clearly shows no food or drink, set is_food to false and the numbers to 0.
+Reply with ONLY a JSON object with exactly these keys: is_food (boolean), title (string, max 60 characters), calories (integer kcal), protein, carbs, fat (grams), quality ("great"|"ok"|"poor"), confidence ("low"|"medium"|"high"), portion (string), breakdown (string).`;
 
 class GeminiError extends Error {
   constructor(message: string, public status: number) {
@@ -113,6 +117,8 @@ function clean(r: Record<string, unknown>) {
   };
   const pick = (v: unknown, allowed: string[], d: string) => (allowed.includes(String(v)) ? String(v) : d);
   return {
+    is_food: r.is_food !== false,
+    title: String(r.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80),
     calories: n(r.calories, 20000),
     protein: n(r.protein, 2000),
     carbs: n(r.carbs, 4000),
@@ -170,6 +176,7 @@ Deno.serve(async (req) => {
 
   try {
     const out = clean(extractJson(await estimate(parts, key)));
+    if (hasImage && !out.is_food) return json({ error: "That photo doesn’t look like food. Try another photo, or type the meal." }, 422);
     if (out.calories === null) return json({ error: "Couldn't estimate this meal. Try describing it differently." }, 422);
     return json(out);
   } catch (err) {

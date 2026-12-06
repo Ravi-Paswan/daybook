@@ -248,7 +248,8 @@ function waterTracker(onSet) {
 
 // ──────────────────────────────────────────────────────────────────────────── editor
 
-/** Add/edit sheet. record=null → new (record without id = template). opts={date, meal}. → Promise<saved|null> */
+/** Add/edit sheet. record=null → new (record without id = template). opts={date, meal, photoId}. → Promise<saved|null>
+ *  opts.photoId: a photo just taken/picked (already in the files store) — the AI reads it straight away. */
 function openEditor(record = null, opts = {}) {
   const isNew = !record || !record.id;
   const today = todayKey();
@@ -265,12 +266,13 @@ function openEditor(record = null, opts = {}) {
     carbs: num(record && record.carbs),
     fat: num(record && record.fat),
     quality: (record && QUALITY_BY_ID[record.quality] && record.quality) || null,
-    photoId: (record && record.photoId) || null,
+    photoId: (record && record.photoId) || opts.photoId || null,
     note: (record && record.note) || '',
     ai: (record && record.ai) || null,
   };
   const originalPhoto = isNew ? null : draft.photoId;
   const added = new Set(); // photo ids picked in this editor session
+  if (opts.photoId && !(record && record.photoId)) added.add(opts.photoId);
   let mealTouched = !!(record && record.meal) || !!opts.meal;
   let pastByTitle = new Map();
   const snapshot = () => JSON.stringify(draft);
@@ -300,6 +302,7 @@ function openEditor(record = null, opts = {}) {
     list: listId,
     onInput: (e) => {
       draft.title = e.target.value;
+      textBy.title = e.target.value.trim() ? 'user' : null;
       titleField.setError(null);
       maybePrefill();
       scheduleAuto();
@@ -318,6 +321,8 @@ function openEditor(record = null, opts = {}) {
   // Who filled each number: null (empty) | 'saved' | 'past' (same meal last time) | 'ai' | 'user'.
   const filledBy = {};
   for (const d of macroDefs) filledBy[d.key] = draft[d.key] === null ? null : 'saved';
+  // Same for the meal name and portion, so a photo-only estimate can fill them but never replaces what you typed.
+  const textBy = { title: draft.title ? 'saved' : null, portion: draft.portion ? 'saved' : null };
   for (const d of macroDefs) {
     const inp = input({
       type: 'number',
@@ -378,6 +383,7 @@ function openEditor(record = null, opts = {}) {
     'data-testid': 'food-portion',
     onInput: (e) => {
       draft.portion = e.target.value;
+      textBy.portion = e.target.value.trim() ? 'user' : null;
       scheduleAuto();
     },
   });
@@ -438,7 +444,7 @@ function openEditor(record = null, opts = {}) {
     aiKeyDone = aiKey();
     aiBtn.disabled = true;
     aiRow.classList.add('is-busy');
-    showAi('Estimating…');
+    showAi(draft.photoId && !draft.title.trim() ? 'Looking at your photo…' : 'Estimating…');
     try {
       const r = await sync.callFunction('estimate-food', {
         title: draft.title.trim(),
@@ -448,6 +454,21 @@ function openEditor(record = null, opts = {}) {
         image: await photoPayload(),
       });
       if (seq !== aiSeq || !sheetOpen) return;
+      // Name + portion: filled when empty (or filled by an earlier estimate) — e.g. when you only gave a photo.
+      const aiTitle = cleanAiText((r && r.title) || (!draft.title.trim() && r && r.portion ? r.portion.replace(/\s*\(.*?\)\s*/g, ' ') : ''), 80);
+      if (aiTitle && (textBy.title === null || textBy.title === 'ai')) {
+        draft.title = aiTitle;
+        titleIn.value = aiTitle;
+        textBy.title = 'ai';
+        titleField.setError(null);
+        titleField.setHint('Named by AI from your photo. Tap to change it.');
+      }
+      const aiPortion = cleanAiText(r && r.portion, 140);
+      if (aiPortion && draft.photoId && (textBy.portion === null || textBy.portion === 'ai')) {
+        draft.portion = aiPortion;
+        portionIn.value = aiPortion;
+        textBy.portion = 'ai';
+      }
       for (const d of macroDefs) {
         const v = num(Number(r && r[d.key]));
         if (v === null || v < 0) continue;
@@ -463,6 +484,7 @@ function openEditor(record = null, opts = {}) {
       }
       draft.ai = { confidence: (r && r.confidence) || null, portion: (r && r.portion) || '', breakdown: (r && r.breakdown) || '' };
       showAi(describeAi(draft.ai), 'done');
+      aiKeyDone = aiKey(); // the name/portion we just filled in shouldn't trigger another round
     } catch (err) {
       if (seq !== aiSeq) return;
       aiKeyDone = ''; // allow a retry
@@ -485,8 +507,16 @@ function openEditor(record = null, opts = {}) {
         imagePicker({ label: 'Replace', size: 'sm', variant: 'ghost', onAdd: (id) => addPhoto(id) })
       );
     } else {
-      mount(photoBox, imagePicker({ label: 'Add photo', onAdd: (id) => addPhoto(id) }));
+      mount(
+        photoBox,
+        h(
+          'div.food-snap',
+          imagePicker({ label: 'Snap or upload your meal', icon: 'camera', variant: 'secondary', onAdd: (id) => addPhoto(id) }),
+          h('p.food-snap-hint', sync.isSignedIn() && getSettings().aiAutoEstimate ? 'AI fills in the name, calories, protein, carbs and fat from the photo.' : 'Add a photo of what you ate.')
+        )
+      );
     }
+    photoBox.classList.toggle('has-photo', !!draft.photoId);
   }
   function addPhoto(id) {
     const prev = draft.photoId;
@@ -497,7 +527,8 @@ function openEditor(record = null, opts = {}) {
     added.add(id);
     draft.photoId = id;
     renderPhoto();
-    scheduleAuto(300);
+    if (!sync.isSignedIn()) showAi('Sign in under Settings → Account & sync and the AI will read your meal photos.', 'info');
+    scheduleAuto(150);
   }
   function removePhoto() {
     const prev = draft.photoId;
@@ -539,6 +570,7 @@ function openEditor(record = null, opts = {}) {
   const form = h(
     'form.stack.food-editor',
     { autocomplete: 'off' },
+    field('Photo', photoBox),
     field('Meal', mealSeg),
     titleField,
     datalist,
@@ -546,7 +578,6 @@ function openEditor(record = null, opts = {}) {
     h('div.food-macro-grid', macroDefs.map((d) => macro[d.key].field)),
     aiRow,
     field('How healthy was it?', qualityChips),
-    field('Photo', photoBox),
     field('Note', noteIn),
     h('div.form-grid', dateField, field('Time', timeIn))
   );
@@ -597,6 +628,7 @@ function openEditor(record = null, opts = {}) {
     return !firstBad;
   }
 
+  if (opts.photoId) setTimeout(() => scheduleAuto(0), 0); // came from "Snap meal": read the photo right away
   const sheet = openSheet({
     title: isNew ? 'Log meal' : 'Edit meal',
     subtitle: relativeDay(draft.date),
@@ -604,7 +636,7 @@ function openEditor(record = null, opts = {}) {
     accent: COLOR,
     content: form,
     className: 'food-sheet',
-    initialFocus: isNew ? titleIn : null,
+    initialFocus: isNew && !opts.photoId ? titleIn : null,
     guard: async () => {
       if (snapshot() === initial) return true;
       return confirmDialog({ title: isNew ? 'Discard this meal?' : 'Discard changes?', message: 'What you entered won’t be saved.', confirmLabel: 'Discard', cancelLabel: 'Keep editing' });
@@ -658,6 +690,24 @@ function openEditor(record = null, opts = {}) {
     ].filter(Boolean),
   });
   return sheet.result;
+}
+
+/** Trim an AI-written string to one tidy line. */
+function cleanAiText(s, max) {
+  return String(s || '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** "Snap meal": open the camera / gallery, then the editor with that photo (the AI fills in the rest). */
+function snapMeal(opts = {}) {
+  document.querySelectorAll('.food-snap-picker').forEach((el) => el.remove()); // a chooser that was cancelled earlier
+  const picker = imagePicker({ label: 'Snap meal', onAdd: (id) => { openEditor(null, { ...opts, photoId: id }); } });
+  picker.classList.add('food-snap-picker');
+  // Off-screen rather than display:none: some mobile browsers refuse to open a file chooser on hidden inputs.
+  Object.assign(picker.style, { position: 'fixed', left: '-9999px', top: '0', opacity: '0' });
+  picker.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(picker);
+  picker.input.addEventListener('change', () => setTimeout(() => picker.remove(), 60_000), { once: true });
+  picker.input.click();
 }
 
 // ──────────────────────────────────────────────────────────────────────────── one-tap re-log
@@ -765,7 +815,10 @@ async function render(root, ctx) {
       pageHeader({
         title: TITLE,
         subtitle: 'Meals, macros & water',
-        actions: [{ label: 'Log meal', icon: 'plus', variant: 'primary', onClick: () => newMeal() }],
+        actions: [
+          { label: 'Snap meal', icon: 'camera', variant: 'secondary', 'data-testid': 'food-snap', onClick: () => snapMeal({ date }) },
+          { label: 'Log meal', icon: 'plus', variant: 'primary', onClick: () => newMeal() },
+        ],
       }),
       h('div.food-nav', nav),
       h('div.food-layout', h('div.food-main', summary, mealsEl), h('div.food-side', freqCard, trendsCard))

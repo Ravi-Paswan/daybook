@@ -375,6 +375,11 @@
 .food-sheet .food-macro-grid .input { min-width: 0; }
 .food-sheet .food-photo { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3); }
 .food-sheet .food-photo .thumb { border-radius: var(--r); }
+.food-sheet .food-photo.has-photo .thumb { --thumb-size: 112px !important; }
+/* No photo yet: a big, friendly drop zone at the top of the form */
+.food-sheet .food-snap { flex: 1; display: grid; justify-items: center; gap: var(--s-2); padding: var(--s-4) var(--s-3); border: 2px dashed color-mix(in srgb, var(--food) 45%, var(--border)); border-radius: var(--r-lg, 16px); background: color-mix(in srgb, var(--food) 7%, transparent); text-align: center; }
+.food-sheet .food-snap .image-picker { min-height: 48px; font-weight: 600; }
+.food-sheet .food-snap-hint { margin: 0; font-size: var(--fs-sm); color: var(--text-2); max-width: 34ch; }
 
 @media (prefers-reduced-motion: reduce) {
   .food-page .food-glass,

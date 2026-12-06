@@ -13,6 +13,7 @@ import mock_supabase  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 APP_PORT, MOCK_PORT = 8321, 54339
+OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "out")
 fails = []
 
 
@@ -100,6 +101,38 @@ def main():
             p.fill(".food-sheet input[list]", "Paneer wrap")
             p.wait_for_timeout(1900)
             check("auto estimate respects the setting", len(mock_supabase.STATE.ai_calls) == n)
+            p.keyboard.press("Escape")
+            p.wait_for_timeout(300)
+            if p.locator("button:has-text('Discard')").count():
+                p.locator("button:has-text('Discard')").last.click()
+                p.wait_for_timeout(300)
+
+            print("6. Photo only: snap a meal → AI fills name, portion, numbers")
+            p.evaluate("async () => { await window.daybook.updateSettings({ aiAutoEstimate: true }); }")
+            goto_route(p, "#/food")
+            check("Snap meal button on the Food page", p.locator("[data-testid=food-snap]").count() == 1)
+            n = len(mock_supabase.STATE.ai_calls)
+            # a real image file through the same picker the button opens
+            png = os.path.join(OUT_DIR, "meal-test.png")
+            p.screenshot(path=png, clip={"x": 0, "y": 0, "width": 300, "height": 220})
+            with p.expect_file_chooser() as fc:
+                p.click("[data-testid=food-snap]")
+            fc.value.set_files(png)
+            p.wait_for_selector(".food-sheet [data-testid=food-portion]")
+            p.wait_for_function("document.querySelector('.food-ai-status')?.textContent.includes('AI estimate')", timeout=8000)
+            check("one AI call with the photo", len(mock_supabase.STATE.ai_calls) == n + 1 and bool((mock_supabase.STATE.ai_calls[-1] or {}).get("image", {}).get("data")))
+            check("title empty in the request", (mock_supabase.STATE.ai_calls[-1] or {}).get("title") == "")
+            check("meal name filled by AI", p.input_value(".food-sheet input[list]") == "Dal rice with roti", p.input_value(".food-sheet input[list]"))
+            check("portion filled by AI", "rotis" in p.input_value("[data-testid=food-portion]"))
+            vals = p.evaluate("() => [...document.querySelectorAll('.food-macro-grid input')].map(i => i.value)")
+            check("numbers filled", vals == ["455", "18", "62", "14"], vals)
+            p.wait_for_timeout(1600)
+            check("no second call after filling", len(mock_supabase.STATE.ai_calls) == n + 1, len(mock_supabase.STATE.ai_calls))
+            p.screenshot(path=os.path.join(OUT_DIR, "food-snap.png"))
+            p.locator(".food-sheet button:has-text('Save'), .sheet button:has-text('Save')").last.click()
+            p.wait_for_timeout(500)
+            rec = p.evaluate("async () => (await window.daybook.db.all('food')).at(-1)")
+            check("photo meal saved with everything", rec and rec["title"] == "Dal rice with roti" and rec["calories"] == 455 and bool(rec.get("photoId")), rec)
             ctx.close()
             b.close()
     finally:

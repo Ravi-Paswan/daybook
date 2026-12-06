@@ -135,8 +135,8 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.ai_calls.append(body)
                 if not (body or {}).get("title") and not (body or {}).get("image"):
                     return self._send(400, {"error": "Describe the meal or add a photo first."})
-                return self._send(200, {"calories": 455, "protein": 17.6, "carbs": 62, "fat": 14, "quality": "ok",
-                                        "confidence": "medium", "portion": body.get("portion") or "1 plate",
+                return self._send(200, {"is_food": True, "title": body.get("title") or "Dal rice with roti", "calories": 455, "protein": 17.6, "carbs": 62, "fat": 14, "quality": "ok",
+                                        "confidence": "medium", "portion": body.get("portion") or ("2 rotis + 1 bowl dal (~350 g)" if body.get("image") else "1 plate"),
                                         "breakdown": "Roti x2 ~ 240 kcal · Dal ~ 215 kcal"})
             if u.path == "/rest/v1/records":
                 uid = self._uid()
