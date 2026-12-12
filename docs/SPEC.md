@@ -75,6 +75,7 @@ daybook/
   js/modules/food.js
   js/modules/learning.js
   js/modules/training.js
+  js/modules/walk.js          Walk mode: live step counter (accelerometer), used by training.js
   js/modules/expenses.js
   js/modules/trades/index.js      trades module entry: tabs + journal list
   js/modules/trades/calc.js       trade math (already written — do not edit)
@@ -606,7 +607,10 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
   (shown for strength/hiit/other; add exercise with datalist of past exercise names, sets rows reps ×
   weight, add/duplicate/remove set, reorder not required), feeling, notes, date/time.
   "Repeat a past workout" button → pick from the last 10 → prefill (new date).
-- Quick action: `{id:'workout', label:'Workout'}`. `summarizeDay`, `search`.
+- Quick action: `{id:'workout', label:'Workout'}`, plus `{id:'walk', label:'Walk'}` on touch devices. `summarizeDay`, `search`.
+- **Walk mode** (`walk.js`): live step counter from the accelerometer while the app is open on screen (Wake Lock keeps
+  it on). Finish saves a `walk` workout with an extra `steps` field and adds the steps to `days.steps`. Stride (cm) and
+  sensitivity are per-device prefs in localStorage; the unfinished session is mirrored to localStorage.
 
 ### 4.5 Expenses (`expenses.js`, route `expenses`)
 - `monthNav`. Summary tiles: spent this month (vs `monthlyBudget` if set, with progress), income, net,

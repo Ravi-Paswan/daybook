@@ -24,6 +24,7 @@ import { fmtNumber, fmtDuration, fmtWeight, fmtDistance, plural, toNumber } from
 import { h, mount, icon, button, iconChip, badge, pageHeader, emptyState, openSheet, field, input, textarea, select, chips, range, stepper, moodPicker, toast, confirmDialog, progressRing, progressBar, debounce } from '../core/ui.js';
 import { lineChart, barChart, heatmap } from '../core/charts.js';
 import { removeWithUndo } from '../core/undo.js';
+import { openWalk, motionLikely, unfinishedWalk } from './walk.js';
 
 const ID = 'training';
 const TITLE = 'Training';
@@ -41,6 +42,7 @@ const PR_LIMIT = 6;
 
 let progressExercise = null; // remembered across renders
 let showAllPRs = false;
+let walkToastShown = false; // the unfinished-walk reminder shows once per app session
 
 // ──────────────────────────────────────────────────────────────────────────── helpers
 
@@ -928,7 +930,12 @@ function bodyMetrics(getDate) {
 
   const el = h(
     'div.tr-bm',
-    h('div.tr-bm-head', h('h3.tr-bm-title', 'Steps & body weight'), live),
+    h(
+      'div.tr-bm-head',
+      h('h3.tr-bm-title', 'Steps & body weight'),
+      live,
+      motionLikely() ? button({ label: 'Walk mode', icon: 'footprints', variant: 'secondary', size: 'sm', pill: true, class: 'tr-walk-btn', onClick: () => openWalk() }) : null
+    ),
     h(
       'div.tr-bm-grid',
       h('div.tr-bm-cell', iconChip('footprints', { accent: COLOR, size: 'sm' }), h('div.tr-bm-main', stepsField, stepsBar, stepsSub)),
@@ -1194,6 +1201,7 @@ async function render(root, ctx) {
     const exs = namedExercises(w);
     const pace = PACE_TYPES.has(w.type) ? paceOf(w) : null;
     const detail = [];
+    if (num(w.steps)) detail.push(`${fmtNumber(w.steps)} steps`);
     if (num(w.distance)) detail.push(fmtDistance(w.distance));
     if (pace) detail.push(pace);
     const meta = workoutMeta(w);
@@ -1478,6 +1486,13 @@ async function render(root, ctx) {
     }),
   ];
 
+  // An unfinished walk (reload, killed tab) is kept in localStorage: offer to pick it up.
+  const pendingWalk = unfinishedWalk();
+  if (pendingWalk && pendingWalk.date === todayKey() && !walkToastShown) {
+    walkToastShown = true;
+    toast(`Unfinished walk · ${fmtNumber(pendingWalk.steps)} steps`, { duration: 8000, action: { label: 'Open', onClick: () => openWalk() } });
+  }
+
   // Manifest shortcut / deep link: #/training?new=1 opens the editor, then drops the query.
   if (ctx.route.query && ctx.route.query.new === '1') {
     openEditor(null, { date, type: ctx.route.query.type });
@@ -1501,7 +1516,11 @@ export default {
   color: COLOR,
   render,
   openEditor,
-  quickActions: [{ id: 'workout', label: 'Workout', icon: ICON, color: COLOR, run: ({ date } = {}) => openEditor(null, { date }) }],
+  quickActions: () => [
+    { id: 'workout', label: 'Workout', icon: ICON, color: COLOR, run: ({ date } = {}) => openEditor(null, { date }) },
+    ...(motionLikely() ? [{ id: 'walk', label: 'Walk', icon: 'footprints', color: COLOR, run: () => openWalk() }] : []),
+  ],
+  openWalk,
 
   async summarizeDay(date) {
     const [items, day] = await Promise.all([db.byDate(STORE, date), db.getDay(date)]);
@@ -1521,7 +1540,7 @@ export default {
         id: w.id,
         time: w.time,
         title: `${typeOf(w.type).emoji || '💪'} ${titleOf(w)}`,
-        meta: [fmtDuration(w.duration), num(w.intensity) ? intensityText(w.intensity) : null, num(w.distance) ? fmtDistance(w.distance) : null].filter(Boolean).join(' · '),
+        meta: [fmtDuration(w.duration), num(w.steps) ? `${fmtNumber(w.steps)} steps` : null, num(w.intensity) ? intensityText(w.intensity) : null, num(w.distance) ? fmtDistance(w.distance) : null].filter(Boolean).join(' · '),
         onOpen: () => openEditor(w),
       })),
       addLabel: 'Log workout',
