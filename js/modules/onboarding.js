@@ -84,7 +84,7 @@ function presets(s, currency) {
     { id: 'training', metric: 'trainingMinutes', comparator: 'gte', icon: 'training', color: '--training', key: 'trainingMinutes', target: t.trainingMinutes || 30, step: 5, min: 5, max: 300, unit: 'min', on: true,
       title: (n) => `Train for ${fmtDuration(n)}` },
     { id: 'learn', metric: 'learnings', comparator: 'gte', icon: 'lightbulb', color: '--learning', target: null, on: true, title: () => 'Learn one new thing' },
-    { id: 'spend', metric: 'spend', comparator: 'lte', icon: 'wallet', color: '--expenses', key: 'dailySpend', money: true,
+    { id: 'spend', metric: 'budgetSpend', comparator: 'lte', icon: 'wallet', color: '--expenses', key: 'dailySpend', money: true,
       target: t.dailySpend > 0 ? t.dailySpend : SPEND_DEFAULT[currency] || 50, step: 1, min: 1, on: t.dailySpend > 0,
       title: (n, cur) => `Spend at most ${fmtMoney(n, { currency: cur })}` },
     { id: 'sleep', metric: 'sleep', comparator: 'gte', icon: 'moon', color: '--mood', key: 'sleep', target: t.sleep || 8, step: 0.5, min: 4, max: 12, unit: 'h', on: true,

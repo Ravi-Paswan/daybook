@@ -37,6 +37,9 @@
 .expenses-page .expenses-tiles > :last-child:nth-child(even) { grid-column: 1 / -1; }
 .expenses-page .expenses-tiles button.stat:disabled { cursor: default; }
 .expenses-page .expenses-tiles .stat.is-over .stat-sub { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
+/* Budget tiles (Today / This week): amber when nearly used up, red when over. */
+.expenses-page .expenses-tiles .stat.expenses-tile-budget.is-near .stat-sub { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
+.expenses-page .expenses-tiles .stat.expenses-tile-budget.is-over .stat-sub { color: var(--loss); font-weight: 600; }
 @media (max-width: 719.98px) {
   /* Phones: tighter tiles so the transactions list starts higher. */
   .expenses-page .expenses-tiles .stat { padding: var(--s-3) var(--s-4); gap: 2px; }
@@ -50,6 +53,7 @@
 @media (min-width: 1200px) {
   .expenses-page .expenses-tiles[data-count="5"] { grid-template-columns: minmax(0, 1.45fr) repeat(4, minmax(0, 1fr)); }
   .expenses-page .expenses-tiles[data-count="4"] { grid-template-columns: minmax(0, 1.45fr) repeat(3, minmax(0, 1fr)); }
+  .expenses-page .expenses-tiles[data-count="6"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .expenses-page .expenses-tiles > .expenses-tile-spent,
   .expenses-page .expenses-tiles > :last-child:nth-child(even) { grid-column: auto; }
 }
@@ -247,4 +251,12 @@
   .expenses-sheet .sheet-footer > .sheet-footer-start { flex: none; }
   .expenses-sheet .sheet-footer .btn { flex: 1 1 0; min-width: 0; }
   .expenses-sheet .sheet-footer .expenses-save-another { order: -1; flex-basis: 100%; }
+}
+
+/* "Fixed" tag on fixed-cost categories (they count toward the monthly budget, not the daily limit). */
+.expenses-page .expenses-fixed {
+  background: color-mix(in srgb, var(--text-3) 16%, transparent);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
 }

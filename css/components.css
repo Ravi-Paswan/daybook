@@ -1876,6 +1876,7 @@ mark, .mark { background: color-mix(in srgb, var(--goals) 32%, transparent); col
 .toast-icon { flex: none; color: #a5b4fc; }
 .toast-success .toast-icon { color: #4ade80; }
 .toast-error .toast-icon { color: #ff8f8f; }
+.toast-warning .toast-icon { color: #fbbf24; }
 .toast-msg { flex: 1 1 auto; min-width: 0; padding: 4px 0; overflow-wrap: anywhere; }
 .toast-msg:last-child { padding-right: 6px; }
 .toast-action {

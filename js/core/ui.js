@@ -508,7 +508,7 @@ export function skeleton({ width, height = 14, lines = 1, circle = false, radius
 // ════════════════════════════════════════════════════════════════════════════ toasts
 
 let toastStack = null;
-const TOAST_ICONS = { info: 'info', success: 'check-circle', error: 'alert' };
+const TOAST_ICONS = { info: 'info', success: 'check-circle', warning: 'alert', error: 'alert' };
 
 function getToastStack() {
   if (!toastStack || !toastStack.isConnected) {

@@ -16,6 +16,7 @@ import { getSettings } from './settings.js';
 import { addDays, todayKey, weekday, rangeKeys } from './dates.js';
 import { fmtMoney, fmtNumber, fmtDuration } from './format.js';
 import { tradeNet, isClosed, outcome } from '../modules/trades/calc.js';
+import { fixedCategoryIds } from './budget.js';
 
 export const METRICS = {
   water: { label: 'Water', unit: 'glasses', icon: 'water', color: '--water', comparator: 'gte' },
@@ -28,6 +29,8 @@ export const METRICS = {
   learnings: { label: 'Things learned', unit: '', icon: 'learning', color: '--learning', comparator: 'gte' },
   learningMinutes: { label: 'Learning time', unit: 'min', icon: 'clock', color: '--learning', comparator: 'gte' },
   spend: { label: 'Spending', unit: 'money', icon: 'expenses', color: '--expenses', comparator: 'lte' },
+  // Spending without fixed-cost categories — what the daily budget limit counts.
+  budgetSpend: { label: 'Everyday spending', unit: 'money', icon: 'expenses', color: '--expenses', comparator: 'lte' },
   sleep: { label: 'Sleep', unit: 'h', icon: 'moon', color: '--mood', comparator: 'gte' },
   reflection: { label: 'Daily reflection', unit: 'bool', icon: 'note', color: '--mood', comparator: 'gte' },
   trades: { label: 'Trades journaled', unit: '', icon: 'trades', color: '--trades', comparator: 'gte' },
@@ -144,11 +147,13 @@ export function metricsForDay(date, data) {
   let learningMinutes = 0;
   for (const l of learning) learningMinutes += n0(l.minutes);
 
-  let spend = 0, income = 0, expenseCount = 0;
+  let spend = 0, budgetSpend = 0, income = 0, expenseCount = 0;
+  const fixedIds = expenses.length ? fixedCategoryIds() : null;
   for (const e of expenses) {
     if (e.type === 'income') income += n0(e.amount);
     else {
       spend += n0(e.amount);
+      if (!fixedIds.has(e.category)) budgetSpend += n0(e.amount);
       expenseCount++;
     }
   }
@@ -207,6 +212,7 @@ export function metricsForDay(date, data) {
     learnings: learning.length,
     learningMinutes: round2(learningMinutes),
     spend: round8(spend),
+    budgetSpend: round8(budgetSpend),
     income: round8(income),
     expenseCount,
     trades: trades.length,
@@ -415,7 +421,7 @@ export function defaultGoals(settings = getSettings()) {
   ];
   if (dailySpend > 0) {
     list.push(
-      g('spend', `Spend at most ${fmtMoney(dailySpend, { currency: settings && settings.currency })}`, 'spend', 'lte', dailySpend, 'wallet', '--expenses'),
+      g('spend', `Spend at most ${fmtMoney(dailySpend, { currency: settings && settings.currency })}`, 'budgetSpend', 'lte', dailySpend, 'wallet', '--expenses'),
     );
   }
   list.forEach((goal, i) => (goal.order = i));

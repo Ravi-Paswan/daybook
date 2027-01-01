@@ -9,6 +9,10 @@
 // - Typing a note you've used before fills in its category (and method/amount when still empty).
 // - `#/expenses?new=1&type=income` opens the editor preset to income.
 // - Filters and the phone view tab persist for the session (sessionStorage).
+// - Budget (js/core/budget.js): saving an expense adds a reminder to the toast (what's left today / this week /
+//   this month, amber when nearly used up or over). The Today and This week tiles count everyday spending
+//   only — fixed-cost categories count toward the monthly budget. The daily chart's "Everyday" view leaves
+//   fixed costs out too.
 import { db } from '../core/db.js';
 import { on, state } from '../core/bus.js';
 import { getSettings, moneyCategory } from '../core/settings.js';
@@ -25,6 +29,7 @@ import {
 import { donutChart, barChart } from '../core/charts.js';
 import { exportCSV, downloadText } from '../core/backup.js';
 import { removeWithUndo } from '../core/undo.js';
+import { budgetStatus, budgetNote, remindersOn, hasBudget, fixedCategoryIds, categoryTotals } from '../core/budget.js';
 
 const ID = 'expenses';
 const TITLE = 'Expenses';
@@ -386,7 +391,17 @@ function openEditor(record = null, opts = {}) {
     const saved = await db.put(STORE, rec);
     if (rec.method) writeJSON('local', LS_METHOD + rec.type, rec.method);
     const c = catOf(saved);
-    toast(`Saved · ${amountText(saved)} ${c.emoji || ''} ${c.name}`.replace(/\s+/g, ' ').trim(), { type: 'success' });
+    const said = `Saved · ${amountText(saved)} ${c.emoji || ''} ${c.name}`.replace(/\s+/g, ' ').trim();
+    let note = null;
+    if (saved.type !== 'income' && remindersOn()) {
+      try {
+        note = budgetNote(await budgetStatus(saved.date), { fixed: c.kind === 'fixed' });
+      } catch (err) {
+        console.warn('[daybook] budget check failed', err); // the expense is saved either way
+      }
+    }
+    const warn = !!note && note.level !== 'ok';
+    toast(note ? `${said}. ${note.text}` : said, { type: warn ? 'warning' : 'success', duration: warn ? 6000 : undefined });
     lastSaved = saved;
     dirty = false;
     return saved;
@@ -473,6 +488,24 @@ function defaultNewDate(month) {
   return endOfMonth(month);
 }
 
+/** '₹34 left of ₹157' / '₹46 over ₹157' for a budget period. */
+function limitText(p) {
+  return p.left >= 0
+    ? `${fmtMoney(p.left, { decimals: 0 })} left of ${fmtMoney(p.limit, { decimals: 0 })}`
+    : `${fmtMoney(-p.left, { decimals: 0 })} over ${fmtMoney(p.limit, { decimals: 0 })}`;
+}
+
+/** 'fixed costs' · '2 big items' · 'fixed costs and 1 big item'. */
+function leftOutText(fixedCount, bigCount) {
+  if (fixedCount && bigCount) return `fixed costs and ${plural(bigCount, 'big item')}`;
+  if (fixedCount) return 'fixed costs';
+  return plural(bigCount, 'big item');
+}
+
+function levelAccent(level) {
+  return level === 'over' ? '--loss' : level === 'near' ? '--warning' : COLOR;
+}
+
 function computeStats(rows, month, prevRows) {
   const today = todayKey();
   const isCurrent = month === currentMonth();
@@ -545,6 +578,7 @@ async function render(root, ctx) {
   let month = /^\d{4}-(0[1-9]|1[0-2])$/.test(param || '') && param <= now ? param : now;
   let disposed = false;
   let stats = null;
+  let budgetSt = null; // budgetStatus(today) while viewing the current month
   let monthRows = [];
   let hasAny = false;
   let showAll = false;
@@ -719,6 +753,8 @@ async function render(root, ctx) {
     const prevRows = rows.filter((r) => r.date < from);
     hasAny = total > 0;
     stats = computeStats(monthRows, month, prevRows);
+    budgetSt = stats.isCurrent && hasBudget() ? await budgetStatus(todayKey(), { rows }) : null;
+    if (disposed || seq !== drawSeq) return;
     nav.setMonth(month);
 
     // First run: nothing to navigate or export yet — just the welcome card.
@@ -747,6 +783,14 @@ async function render(root, ctx) {
         actions: [{ label: 'Add income', icon: 'income', onClick: () => openEditor(null, { date: defaultNewDate(month), type: 'income' }) }],
       })
     );
+  }
+
+  /** Month projection: fixed costs count once, everyday spending continues at its daily average. */
+  function projected(s) {
+    const fixedIds = fixedCategoryIds();
+    let fixed = 0;
+    if (fixedIds.size) for (const r of monthRows) if (r.type !== 'income' && fixedIds.has(r.category)) fixed += n0(r.amount);
+    return fixed + ((s.spent - fixed) / s.daysElapsed) * s.dim;
   }
 
   function skeletonTiles() {
@@ -780,8 +824,10 @@ async function render(root, ctx) {
     if (budget > 0) {
       const frac = s.spent / budget;
       const over = frac > 1;
-      // Pace marker: where spending "should" be by today if spread evenly across the month.
-      const pace = s.isCurrent ? s.daysElapsed / s.dim : null;
+      // Pace marker: where spending "should" be by today — fixed costs (planned in their category budgets) are
+      // due in full early in the month, the rest spreads evenly.
+      const fixedPlan = Math.min(budget, categoryTotals(getSettings().expenseCategories).fixed);
+      const pace = s.isCurrent ? (fixedPlan + (budget - fixedPlan) * (s.daysElapsed / s.dim)) / budget : null;
       const bar = progressBar(frac, { accent: over ? '--loss' : frac > (pace ?? 1) ? '--warning' : COLOR, over, height: 8, label: `Budget used: ${fmtPercent(frac, { decimals: 0 })}` });
       spentTile.append(h('div.expenses-budget', bar, pace !== null ? h('span.expenses-pace', { style: { '--pace': String(Math.min(1, pace)) }, title: 'Where you’d be at an even pace', 'aria-hidden': 'true' }) : null));
       if (frac > (pace ?? 1) && !over) spentTile.classList.add('is-ahead');
@@ -814,13 +860,29 @@ async function render(root, ctx) {
       delta: prevOk ? change(s.avg, s.prev.avg) : undefined,
       deltaGood: 'down',
       deltaLabel: vsLabel,
-      sub: s.isCurrent ? `On pace for ${fmtMoney(s.avg * s.dim, { decimals: 0 })}` : `${s.dim} days`,
+      sub: s.isCurrent ? `On pace for ${fmtMoney(projected(s), { decimals: 0 })}` : `${s.dim} days`,
       icon: 'calendar',
       accent: COLOR,
     });
 
     const tiles = [spentTile, incomeTile, netTile, avgTile];
-    if (s.isCurrent) {
+    const bDay = budgetSt && budgetSt.day.limit > 0 ? budgetSt.day : null;
+    const bWeek = budgetSt && budgetSt.week.limit > 0 ? budgetSt.week : null;
+    if (s.isCurrent && bDay) {
+      // Budget: everyday spending against the daily limit (fixed costs count toward the month only).
+      const sub = [limitText(bDay), bDay.fixed > 0 ? `${fmtMoney(bDay.fixed, { decimals: 0 })} fixed not counted` : null].filter(Boolean).join(' · ');
+      const todayTile = statTile({
+        label: 'Today',
+        value: fmtMoney(bDay.spent, { decimals: 0 }),
+        sub,
+        icon: 'today',
+        accent: levelAccent(bDay.level),
+        onClick: s.byDay.has(s.today) ? () => focusDay(s.today) : null,
+        class: ['expenses-tile-day', 'expenses-tile-budget', `is-${bDay.level}`],
+      });
+      if (s.byDay.has(s.today)) todayTile.setAttribute('aria-label', `Today: ${fmtMoney(bDay.spent)} of everyday spending. ${sub}. Show today’s transactions`);
+      tiles.splice(1, 0, todayTile);
+    } else if (s.isCurrent) {
       let sub = s.todayCount ? plural(s.todayCount, 'expense') : 'Nothing yet';
       if (dailyTarget > 0) {
         const left = dailyTarget - s.todaySpent;
@@ -837,6 +899,17 @@ async function render(root, ctx) {
       });
       if (s.byDay.has(s.today)) todayTile.setAttribute('aria-label', `Today: ${fmtMoney(s.todaySpent)} spent. ${sub}. Show today’s transactions`);
       tiles.push(todayTile);
+    }
+    if (s.isCurrent && bWeek) {
+      const perDay = bWeek.left > 0 && bWeek.daysLeft > 1 ? ` · ${fmtMoney(bWeek.left / bWeek.daysLeft, { decimals: 0 })}/day` : '';
+      tiles.splice(bDay ? 2 : 1, 0, statTile({
+        label: 'This week',
+        value: fmtMoney(bWeek.spent, { decimals: 0 }),
+        sub: limitText(bWeek) + (bWeek.level === 'over' ? '' : perDay),
+        icon: 'calendar',
+        accent: levelAccent(bWeek.level),
+        class: ['expenses-tile-week', 'expenses-tile-budget', `is-${bWeek.level}`],
+      }));
     }
     mount(tilesEl, tiles);
     tilesEl.dataset.count = String(tiles.length);
@@ -926,7 +999,7 @@ async function render(root, ctx) {
                 'span.expenses-cat-main',
                 h('span.expenses-cat-top', h('span.expenses-cat-name', c.cat.name), h('span.expenses-cat-amt', fmtMoney(c.amount, { decimals: 0 })), h('span.expenses-cat-pct', s.spent > 0 ? fmtPercent(share, { decimals: 0 }) : '—')),
                 bar,
-                h('span.expenses-cat-meta', meta, over ? h('span.badge.badge-loss', icon('alert', { size: 12 }), 'Over') : null)
+                h('span.expenses-cat-meta', meta, c.cat.kind === 'fixed' ? h('span.badge.expenses-fixed', 'Fixed') : null, over ? h('span.badge.badge-loss', icon('alert', { size: 12 }), 'Over') : null)
               )
             )
           );
@@ -972,7 +1045,12 @@ async function render(root, ctx) {
     const dayVals = [...s.byDay.values()].map((d) => d.spent).filter((v) => v > 0).sort((a, b) => a - b);
     const median = dayVals.length ? dayVals[Math.floor((dayVals.length - 1) / 2)] : 0;
     const threshold = dayVals.length >= 5 && median > 0 ? median * 5 : Infinity;
-    const big = monthRows.filter((r) => r.type !== 'income' && n0(r.amount) >= threshold && (!dailyTarget || n0(r.amount) > dailyTarget));
+    const fixedIds = fixedCategoryIds();
+    const isFixed = (r) => fixedIds.has(r.category);
+    const big = monthRows.filter((r) => r.type !== 'income' && (isFixed(r) || (n0(r.amount) >= threshold && (!dailyTarget || n0(r.amount) > dailyTarget))));
+    const fixedByDay = new Map();
+    for (const r of monthRows) if (r.type !== 'income' && isFixed(r)) fixedByDay.set(r.date, (fixedByDay.get(r.date) || 0) + n0(r.amount));
+    const fixedCount = big.filter(isFixed).length;
     const bigByDay = new Map();
     for (const r of big) bigByDay.set(r.date, [...(bigByDay.get(r.date) || []), r]);
     const everyday = big.length > 0 && dailyMode === 'everyday';
@@ -983,7 +1061,8 @@ async function render(root, ctx) {
       const bigs = everyday ? bigByDay.get(k) || [] : [];
       const bigSum = bigs.reduce((a, r) => a + n0(r.amount), 0);
       const v = k > lastDay ? null : round2(d ? d.spent - bigSum : 0);
-      const over = dailyTarget > 0 && v > dailyTarget;
+      // The daily limit counts everyday spending: fixed costs never make a day "over".
+      const over = dailyTarget > 0 && v !== null && (d ? d.spent - (fixedByDay.get(k) || 0) : 0) > dailyTarget;
       const notes = d
         ? [
             d.expCount ? plural(d.expCount - bigs.length, 'expense') : null,
@@ -994,15 +1073,15 @@ async function render(root, ctx) {
         : k > lastDay
           ? null
           : 'No spending';
-      return { label: k, value: v, color: over ? '--warning' : COLOR, tooltip: notes };
+      return { label: k, value: v, color: over ? '--warning' : COLOR, tooltip: notes, over };
     });
     const shownTotal = data.reduce((a, d) => a + (d.value || 0), 0);
     const avg = shownTotal / s.daysElapsed;
-    const overDays = data.filter((d) => dailyTarget > 0 && d.value > dailyTarget).length;
+    const overDays = data.filter((d) => d.over).length;
     const noSpend = data.filter((d) => d.value === 0).length;
     const sub = [
       `Avg ${fmtMoney(avg, { decimals: 0 })}/day`,
-      everyday ? ` without ${plural(big.length, 'big item')} (${fmtMoney(bigTotal, { decimals: 0 })})` : '',
+      everyday ? ` without ${leftOutText(fixedCount, big.length - fixedCount)} (${fmtMoney(bigTotal, { decimals: 0 })})` : '',
       dailyTarget > 0 ? ` · ${plural(overDays, 'day')} over ${fmtMoney(dailyTarget, { decimals: 0 })}` : '',
       !everyday && noSpend > 0 ? ` · ${plural(noSpend, 'no-spend day')}` : '',
     ].join('');
@@ -1042,9 +1121,9 @@ async function render(root, ctx) {
           return d === 1 || d % 5 === 0 ? String(d) : '';
         },
         target: dailyTarget > 0 ? dailyTarget : undefined,
-        targetLabel: dailyTarget > 0 ? `Daily target ${fmtMoney(dailyTarget, { decimals: 0 })}` : undefined,
+        targetLabel: dailyTarget > 0 ? `Daily limit ${fmtMoney(dailyTarget, { decimals: 0 })}` : undefined,
         valueLabels: false,
-        ariaLabel: `Daily spending, ${fmtMonth(month)}${everyday ? ', big one-off items left out' : ''}`,
+        ariaLabel: `Daily spending, ${fmtMonth(month)}${everyday ? (fixedCount ? ', fixed costs and big one-off items left out' : ', big one-off items left out') : ''}`,
         onClick: (d) => d && d.label && s.byDay.has(d.label) && focusDay(d.label),
       })
     );
@@ -1248,6 +1327,16 @@ async function summarizeDay(date) {
   const parts = [];
   if (spent > 0 || (items.length && !earned)) parts.push(`Spent ${fmtMoney(spent)}`);
   if (earned > 0) parts.push(`Earned ${fmtMoney(earned)}`);
+  if (items.length && date === todayKey() && remindersOn()) {
+    try {
+      const st = await budgetStatus(date);
+      if (st && st.day.limit > 0) {
+        parts.push(st.day.left >= 0 ? `${fmtMoney(st.day.left, { decimals: 0 })} left today` : `${fmtMoney(-st.day.left, { decimals: 0 })} over today’s limit`);
+      }
+    } catch {
+      /* the summary still shows without the budget */
+    }
+  }
   return {
     id: ID,
     title: TITLE,

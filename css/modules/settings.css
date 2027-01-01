@@ -448,3 +448,37 @@
 .settings-page .settings-sync-warn > .icon { color: var(--danger); flex: none; }
 @keyframes settings-sync-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .settings-page .settings-sync-head.is-syncing .settings-sync-icon .icon { animation: none; } }
+
+/* ───────────────────────────── budget */
+.settings-page .settings-budget-remind { margin-top: var(--s-4); }
+.settings-page .settings-budget-plan,
+.settings-sheet .settings-budget-plan { grid-template-columns: minmax(96px, auto) minmax(0, 1fr); font-size: var(--fs-sm); }
+.settings-page .settings-budget-plan dd,
+.settings-sheet .settings-budget-plan dd { text-align: left; font-weight: 550; overflow-wrap: anywhere; }
+.settings-sheet .settings-budget-paste {
+  font: 13px/1.5 ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  white-space: pre;
+  overflow-x: auto;
+  min-height: 120px;
+}
+.settings-sheet .settings-budget-preview { display: flex; flex-direction: column; gap: var(--s-3); }
+.settings-sheet .settings-budget-preview p { margin: 0; }
+.settings-sheet .settings-budget-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--r-lg, 12px); }
+.settings-sheet .settings-budget-rows li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "chip name amt change" "chip tag tag tag";
+  align-items: center;
+  gap: 2px var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.settings-sheet .settings-budget-rows li:first-child { border-top: 0; }
+.settings-sheet .settings-budget-rows .emoji-chip { grid-area: chip; }
+.settings-sheet .settings-budget-name { grid-area: name; font-weight: 600; overflow-wrap: anywhere; }
+.settings-sheet .settings-budget-amt { grid-area: amt; font-variant-numeric: tabular-nums; font-weight: 600; }
+.settings-sheet .settings-budget-change { grid-area: change; font-size: var(--fs-xs); color: var(--text-3); min-width: 52px; text-align: right; }
+.settings-sheet .settings-budget-tag { grid-area: tag; justify-self: start; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; }
+.settings-sheet .settings-budget-tag.is-fixed { background: color-mix(in srgb, var(--expenses) 16%, transparent); color: color-mix(in srgb, var(--expenses) 70%, var(--text)); }
+.settings-sheet .settings-budget-tag.is-everyday { background: color-mix(in srgb, var(--warning) 16%, transparent); color: color-mix(in srgb, var(--warning) 60%, var(--text)); }

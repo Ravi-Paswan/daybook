@@ -28,8 +28,16 @@ export const DEFAULT_SETTINGS = {
     weeklyTrainingMinutes: 150,
     sleep: 8,
     steps: 8000,
-    dailySpend: 0,
-    monthlyBudget: 0,
+    dailySpend: 0, // daily limit for everyday spending (fixed-cost categories left out)
+    weeklySpend: 0, // weekly limit for everyday spending
+    monthlyBudget: 0, // monthly budget for all spending
+  },
+  // Budget reminders (js/core/budget.js). Expense categories may carry kind:'fixed' (counts toward the
+  // monthly budget only) — anything else is everyday spending.
+  budget: {
+    reminders: true, // a note after each expense + the Budget card on Today
+    savings: 0, // monthly savings goal (shown, never counted as spending)
+    importedAt: null, // ISO time of the last import from a spreadsheet
   },
   expenseCategories: [
     cat('food', 'Food & dining', '🍽️', '#f97316', { budget: 0 }),

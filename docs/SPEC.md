@@ -300,7 +300,9 @@ export function tradingAccount(id)
   onboarded: false, name: '', currency: 'USD', theme: 'system' /*'light'|'dark'|'system'*/,
   weekStart: 1 /*0 Sun, 1 Mon*/, units: { weight: 'kg', distance: 'km' },
   targets: { calories: 2200, protein: 100, water: 8, glassMl: 250, trainingMinutes: 30,
-             weeklyTrainingMinutes: 150, sleep: 8, steps: 8000, dailySpend: 0, monthlyBudget: 0 },
+             weeklyTrainingMinutes: 150, sleep: 8, steps: 8000,
+             dailySpend: 0 /*everyday spending*/, weeklySpend: 0 /*everyday spending*/, monthlyBudget: 0 /*all spending*/ },
+  budget: { reminders: true, savings: 0 /*monthly goal, never counted as spending*/, importedAt: null },
   expenseCategories: [ {id:'food', name:'Food & dining', emoji:'🍽️', color:'#f97316', budget:0},
      groceries 🛒, transport 🚕, bills 💡 (Bills & utilities), rent 🏠, shopping 🛍️, health 💊,
      entertainment 🎬, education 📚, fitness 🏋️, travel ✈️, gifts 🎁, subscriptions 🔁, other 📦 ],
@@ -326,7 +328,19 @@ export function tradingAccount(id)
   lastBackupAt: null, backupReminderDays: 7,
 }
 ```
-(Each category object: `{id, name, emoji, color, budget?}`; colors are distinct, pleasant hex values.)
+(Each category object: `{id, name, emoji, color, budget?}`; colors are distinct, pleasant hex values. Expense
+categories may also carry `kind: 'fixed' | 'everyday'` (missing = everyday): fixed costs count toward the
+monthly budget only, not the daily and weekly limits.)
+
+#### 3.3.2 Budget (`js/core/budget.js`)
+`budgetLimits()`, `hasBudget()`, `remindersOn()`, `fixedCategoryIds()`, `levelOf(spent, limit)` → `'none'|'ok'|
+'near'(≥ 80 %)|'over'`, `budgetStatus(date, {settings, rows})` → `{day, week, month}` for the periods that contain
+`date` (day and week count everyday spending, month counts everything), `budgetNote(status, {fixed})` (the line
+added to the save toast), `budgetHeadline(status)`, `parseBudgetTable(text)` (spreadsheet paste: TSV/CSV, header
+row optional), `planBudget(parsed, {categories, usedIds, tidy})` → new categories + limits
+(daily = everyday × 12 ÷ 365, weekly = everyday × 12 ÷ 52, monthly = fixed + everyday),
+`encodeBudgetText` / `decodeBudgetText` (the `#/settings/budget?import=` link). DayMetrics has `budgetSpend`
+(spending without fixed costs); the "Spend at most" goal uses it.
 
 ### 3.4 `js/core/router.js`
 Hash routes: `#/<id>/<param1>/<param2>?a=b`.
@@ -562,6 +576,9 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
 - **Resurface** card: a past learning from 7/30/90/365 days ago (or a due review) with a link to review.
 - Backup reminder banner when `lastBackupAt` is older than `backupReminderDays` (or never and the user
   has ≥ 20 records): "Back up your journal" → Settings.
+- **Budget** card (a limit set and reminders on): today / this week / this month of the shown date against
+  their limits, with bars (amber ≥ 80 %, red over). On today, a banner at the top when a limit is nearly used up
+  or over ("Not now" hides it until it gets worse: another limit or level).
 - Quick action exported by Today: none (Reflection is reached via the card).
 
 ### 4.2 Food (`food.js`, route `food`)
@@ -613,10 +630,15 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
   sensitivity are per-device prefs in localStorage; the unfinished session is mirrored to localStorage.
 
 ### 4.5 Expenses (`expenses.js`, route `expenses`)
-- `monthNav`. Summary tiles: spent this month (vs `monthlyBudget` if set, with progress), income, net,
-  daily average, and today's spend.
+- `monthNav`. Summary tiles: spent this month (vs `monthlyBudget` if set, with progress; the even-pace tick
+  counts planned fixed costs as due early), income, net, daily average, and today's spend. With budget limits
+  set: Today and This week tiles count everyday spending against `dailySpend` / `weeklySpend` (amber ≥ 80 %,
+  red when over) and come right after the Spent tile.
+- Saving an expense (reminders on) adds what's left today / this week / this month to the toast, as a warning
+  when nearly used up or over. A fixed-cost expense only mentions the month.
 - Category breakdown: donut + ranked list with per-category budget bars (budget from category.budget).
-- Daily spend bar chart for the month (target line = `targets.dailySpend` if set).
+- Daily spend bar chart for the month (limit line = `targets.dailySpend` if set). "Everyday" leaves out fixed
+  costs and one-off big items; a day is "over" when its everyday spending passes the daily limit.
 - Transactions grouped by day (newest first) with day totals; filter: All / Expenses / Income +
   category chips + search box. Row: category emoji chip, note or category name, method, amount
   (income in profit color with '+').
@@ -702,8 +724,11 @@ localStorage (try/catch). Also searches `days` (intention/wins/reflection/gratit
 
 ### 4.11 Settings (`settings-view.js`, route `settings`)
 Sections: Profile (name), Appearance (theme segmented System/Light/Dark, week start), Regional
-(currency select from CURRENCIES, weight & distance units), Daily targets (all `targets`), Expense
-categories (add / rename / emoji / color / monthly budget / delete), Income categories, Payment
+(currency select from CURRENCIES, weight & distance units), Daily targets (the non-money `targets`), **Budget**
+(daily / weekly limits for everyday spending, monthly budget, reminders switch, the plan from category budgets
+with "Set limits from category budgets", and **Import budget…**: paste rows from a spreadsheet → preview →
+categories + limits + savings goal; `#/settings/budget?import=<base64url>` opens it prefilled), Expense
+categories (add / rename / emoji / color / monthly budget / fixed cost / delete), Income categories, Payment
 methods, Learning categories, Workout types, Trading (currency override, accounts with starting
 balance, setups, mistakes, emotions, rules), **Data & backup** (last backup date, Download backup,
 Share backup (mobile), Restore from file with Merge/Replace choice, CSV exports per module, storage

@@ -19,7 +19,7 @@
  * All paths are relative to this file, so the app works from a sub-folder (e.g. GitHub Pages).
  */
 
-const VERSION = '6';
+const VERSION = '7';
 const CACHE = `daybook-v${VERSION}`;
 const NAV_TIMEOUT_MS = 4000;
 
@@ -59,6 +59,7 @@ const SHELL = [
   'js/core/charts.js',
   'js/core/icons.js',
   'js/core/metrics.js',
+  'js/core/budget.js',
   'js/core/images.js',
   'js/core/backup.js',
   'js/core/sync.js',

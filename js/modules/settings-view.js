@@ -11,6 +11,9 @@
 // - Restore → validates the file locally, shows per-store counts, Merge (recommended) or Replace; Replace offers
 //   to download a copy of the current data first. Delete everything also offers a backup first and needs "DELETE".
 // - Keyboard shortcuts section is hidden on touch-only devices.
+// - Budget: daily / weekly / monthly limits, reminders, and an import that reads a budget table pasted from a
+//   spreadsheet (or opened from a link #/settings/budget?import=<base64url text>, which never leaves the
+//   device: the part after # isn't sent to the server). Expense categories can be marked as fixed costs.
 
 import { db, STORES, uid } from '../core/db.js';
 import { on } from '../core/bus.js';
@@ -22,8 +25,9 @@ import { navigate } from '../core/router.js';
 import * as sync from '../core/sync.js';
 import {
   h, mount, clear, icon, button, iconChip, badge, toast, openSheet, confirmDialog, promptDialog, field, input,
-  select, segmented, stepper, moneyInput, pageHeader, card, debounce, spinner, colorVar, kv,
+  select, segmented, stepper, moneyInput, pageHeader, card, debounce, spinner, colorVar, kv, toggle, textarea,
 } from '../core/ui.js';
+import { parseBudgetTable, planBudget, categoryTotals, limitsFromTotals, decodeBudgetText } from '../core/budget.js';
 
 const ID = 'settings';
 
@@ -83,7 +87,7 @@ const REMINDERS = [
 ];
 
 // Deep-link aliases → section id.
-const ALIASES = { backup: 'data', restore: 'data', categories: 'expenses', expense: 'expenses', money: 'expenses', units: 'regional', currency: 'regional', theme: 'appearance', goals: 'targets', trades: 'trading', name: 'profile' };
+const ALIASES = { budgets: 'budget', limits: 'budget', backup: 'data', restore: 'data', categories: 'expenses', expense: 'expenses', money: 'expenses', units: 'regional', currency: 'regional', theme: 'appearance', goals: 'targets', trades: 'trading', name: 'profile' };
 
 const append = (el, ...kids) => el.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
 const lower = (s) => String(s || '').trim().toLowerCase();
@@ -333,14 +337,185 @@ async function render(root, ctx) {
       }
       grid.append(f);
     }
+    append(body, grid, h('p.muted.text-sm', 'Spending limits are under ', h('a', { href: '#/settings/budget' }, 'Budget'), '.'));
+  }
+
+  // ------------------------------------------------------------------ Budget
+  function drawBudget(body, b) {
+    const s = S();
+    const t = s.targets || {};
+    const bud = s.budget || {};
+    let pending = {};
+    const flush = debounce(() => {
+      const patch = pending;
+      pending = {};
+      if (Object.keys(patch).length) save(b, { targets: patch });
+    }, 450);
+    cleanups.push(() => flush.flush());
+    const queue = (key, v) => {
+      pending[key] = v;
+      flush();
+    };
+    const weekFrom = Number(s.weekStart) === 0 ? 'Sunday to Saturday' : 'Monday to Sunday';
+    const grid = h('div.form-grid.settings-budget-limits');
     for (const [key, label, hint] of [
-      ['dailySpend', 'Daily spending limit', 'Leave empty for no limit. Shown on the Expenses chart.'],
-      ['monthlyBudget', 'Monthly budget', 'Leave empty for no budget.'],
+      ['dailySpend', 'Daily limit', 'Everyday spending. Fixed costs aren’t counted.'],
+      ['weeklySpend', 'Weekly limit', `Everyday spending, ${weekFrom}.`],
+      ['monthlyBudget', 'Monthly budget', 'Everything you spend, fixed costs included.'],
     ]) {
-      const mi = moneyInput(t[key] || null, (v) => queue(key, v && v > 0 ? v : 0), { 'data-fk': `t-${key}`, 'aria-label': label });
-      grid.append(field(label, mi, { hint }));
+      const mi = moneyInput(t[key] || null, (v) => queue(key, v && v > 0 ? v : 0), { 'data-fk': `b-${key}`, 'aria-label': label });
+      grid.append(field(label, mi, { hint: `${hint} Leave empty for none.` }));
     }
-    append(body, grid);
+
+    const remind = toggle(bud.reminders !== false, (v) => save(b, { budget: { reminders: v } }), {
+      label: 'Budget reminders',
+      hint: 'A note after each expense with what’s left, and a Budget card on Today that turns amber near a limit and red when you’re over.',
+    });
+    remind.input.dataset.fk = 'b-reminders';
+
+    const cats = s.expenseCategories || [];
+    const tot = categoryTotals(cats);
+    const fixedCats = cats.filter((c) => c && c.kind === 'fixed');
+    const m = (v) => fmtMoney(v, { decimals: 0 });
+    const plan = [];
+    plan.push(fixedCats.length
+      ? ['Fixed costs', `${m(tot.fixed)} a month · ${fixedCats.map((c) => c.name).join(', ')}`]
+      : ['Fixed costs', 'None yet. Mark rent, bills and subscriptions as fixed under Expense categories.']);
+    if (tot.everyday > 0) plan.push(['Everyday budgets', `${m(tot.everyday)} a month across ${plural(tot.everydayCount, 'category', 'categories')}`]);
+    if (Number(bud.savings) > 0) plan.push(['Savings goal', `${m(bud.savings)} a month (not counted as spending)`]);
+    const suggested = limitsFromTotals(tot);
+    const differs = tot.fixed + tot.everyday > 0
+      && (suggested.dailySpend !== (t.dailySpend || 0) || suggested.weeklySpend !== (t.weeklySpend || 0) || suggested.monthlyBudget !== (t.monthlyBudget || 0));
+    const recalc = differs
+      ? button({
+          label: 'Set limits from category budgets', icon: 'refresh', variant: 'secondary', size: 'sm', 'data-fk': 'b-recalc',
+          onClick: () => save(b, { targets: suggested }, { redraw: true, focus: 'b-recalc' }),
+        })
+      : null;
+
+    append(body,
+      grid,
+      h('div.settings-budget-remind', remind),
+      h('div.settings-sub',
+        h('h3.settings-sub-title', 'Your plan'),
+        kv(plan, { class: 'settings-budget-plan' }),
+        differs ? h('p.settings-sub-hint', `Category budgets suggest ${m(suggested.dailySpend)} a day, ${m(suggested.weeklySpend)} a week and ${m(suggested.monthlyBudget)} a month.`) : null,
+      ),
+      h('div.settings-sub',
+        h('h3.settings-sub-title', 'Import from a spreadsheet'),
+        h('p.settings-sub-hint', bud.importedAt
+          ? `Last imported ${relativeTime(bud.importedAt)}. Import again after you change your sheet.`
+          : 'Copy your budget rows (item, planned amount, and Fixed / Everyday / Savings) and paste them here. Daybook sets up the categories and limits.'),
+        h('div.settings-actions',
+          button({ label: 'Import budget…', icon: 'upload', variant: bud.importedAt ? 'secondary' : 'primary', 'data-fk': 'b-import', onClick: () => openBudgetImport() }),
+          recalc),
+      ),
+    );
+  }
+
+  /** Paste a budget table → preview → categories + limits. */
+  function openBudgetImport(prefill = '') {
+    let text = String(prefill || '');
+    let tidy = true;
+    let used = null;
+    let plan = null;
+    const usedReady = db.all('expenses')
+      .then((rows) => { used = new Set(rows.filter((r) => r.type !== 'income').map((r) => r.category)); })
+      .catch(() => { used = new Set(); });
+    const m = (v) => fmtMoney(v, { decimals: 0 });
+    const ta = textarea({
+      value: text, rows: 6, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Budget rows', class: 'settings-budget-paste',
+      placeholder: 'Item      Planned   Type\nRent      12000     Fixed\nEating out 3000    Everyday',
+      onInput: (e) => { text = e.target.value; draw(); },
+    });
+    const previewEl = h('div.settings-budget-preview', { 'aria-live': 'polite' });
+    const tidyT = toggle(true, (v) => { tidy = v; draw(); }, { label: 'Remove categories I’ve never used', hint: 'Categories that already have entries are always kept.' });
+    const form = h('div.stack.settings-budget-form',
+      field('Paste your budget', ta, { hint: 'From Google Sheets, Excel or a Claude Sheet: select the rows, copy, paste. A header row (Item, Planned, Type) helps but isn’t needed.' }),
+      tidyT,
+      previewEl);
+
+    function draw() {
+      const parsed = parseBudgetTable(text);
+      if (!parsed.items.length) {
+        plan = null;
+        mount(previewEl, text.trim()
+          ? h('p.field-error', { role: 'alert' }, 'No rows with a name and an amount yet. Copy the item names and their planned amounts.')
+          : null);
+        return;
+      }
+      plan = planBudget(parsed, { categories: S().expenseCategories || [], usedIds: used || new Set(), tidy });
+      const { totals, targets, changes } = plan;
+      const newIds = new Set(changes.added.map((c) => c.id));
+      const rows = plan.categories.filter((c) => !changes.kept.includes(c) && (c.id !== 'other' || changes.updated.some((u) => u.to.id === 'other')));
+      mount(previewEl,
+        h('h3.settings-sub-title', 'What changes'),
+        kv([
+          ['Monthly budget', `${m(targets.monthlyBudget)} (fixed ${m(totals.fixed)} + everyday ${m(totals.everyday)})`],
+          ['Daily limit', targets.dailySpend ? m(targets.dailySpend) : 'None (no everyday budget)'],
+          ['Weekly limit', targets.weeklySpend ? m(targets.weeklySpend) : 'None'],
+          totals.savings > 0 ? ['Savings goal', `${m(totals.savings)} a month, not counted as spending`] : null,
+        ], { class: 'settings-budget-plan' }),
+        h('ul.settings-budget-rows', { 'aria-label': 'Categories after the import' }, rows.map((c) => h('li',
+          h('span.emoji-chip', { style: { '--accent': colorVar(c.color) }, 'aria-hidden': 'true' }, c.emoji || '•'),
+          h('span.settings-budget-name', c.name),
+          h('span.settings-budget-tag', { class: `is-${c.kind || 'everyday'}` }, c.kind === 'fixed' ? 'Fixed' : 'Everyday'),
+          h('span.settings-budget-amt', c.budget > 0 ? m(c.budget) : '—'),
+          h('span.settings-budget-change', newIds.has(c.id) ? 'New' : 'Updated'),
+        ))),
+        changes.kept.length ? h('p.muted.text-sm', `Kept, because they have entries: ${changes.kept.map((c) => c.name).join(', ')}.`) : null,
+        changes.removed.length ? h('p.muted.text-sm', `Removed, never used: ${changes.removed.map((c) => c.name).join(', ')}.`) : null,
+        parsed.skipped.length ? h('p.muted.text-sm', `Skipped, no amount: ${parsed.skipped.join(', ')}.`) : null,
+      );
+    }
+    draw();
+    usedReady.then(() => draw());
+
+    return openSheet({
+      title: 'Import your budget',
+      icon: 'upload',
+      className: 'settings-sheet settings-budget-sheet',
+      content: form,
+      initialFocus: prefill ? null : ta,
+      actions: [
+        { label: 'Cancel', variant: 'secondary' },
+        {
+          label: 'Use this budget', variant: 'primary', id: 'budget-apply',
+          onClick: async () => {
+            await usedReady;
+            draw();
+            if (!plan) {
+              ta.focus();
+              if (!text.trim()) mount(previewEl, h('p.field-error', { role: 'alert' }, 'Paste your budget rows first.'));
+              return false;
+            }
+            const bb = byId.get('budget');
+            const ok = await save(bb, {
+              expenseCategories: plan.categories,
+              targets: plan.targets,
+              budget: { savings: plan.savings, importedAt: new Date().toISOString(), reminders: true },
+            }, { redraw: true, quiet: false });
+            if (!ok) return false;
+            await syncSpendGoal(plan.targets.dailySpend);
+            const n = plan.changes.added.length + plan.changes.updated.length;
+            toast(`Budget set · ${plural(n, 'category', 'categories')} · ${m(plan.targets.monthlyBudget)} a month`, { type: 'success' });
+            return true;
+          },
+        },
+      ],
+    }).result;
+  }
+
+  /** Keep the "Spend at most …" goal (from onboarding) in step with a new daily limit. */
+  async function syncSpendGoal(daily) {
+    if (!(daily > 0)) return;
+    try {
+      const g = await db.get('goals', 'goal-spend');
+      if (!g || (g.metric !== 'spend' && g.metric !== 'budgetSpend') || g.comparator !== 'lte') return;
+      await db.put('goals', { ...g, metric: 'budgetSpend', target: daily, title: `Spend at most ${fmtMoney(daily)}` });
+    } catch (err) {
+      console.warn('[daybook] could not update the spending goal', err);
+    }
   }
 
   // ------------------------------------------------------------------ Category lists
@@ -408,13 +583,19 @@ async function render(root, ctx) {
       (EMOJI_SUGGEST[listKey] || []).map((em) => h('button.settings-emoji-btn', { type: 'button', 'aria-label': `Use ${em}`, onClick: () => { draft.emoji = em; emojiIn.value = em; sync(); } }, em)));
     const colorF = field('Colour', colorPicker(draft.color, (c) => { draft.color = c; sync(); }));
     let budgetF = null;
+    let kindT = null;
     if (budget) {
       budgetF = field('Monthly budget', moneyInput(draft.budget || null, (v) => { draft.budget = v && v > 0 ? v : 0; }, { 'aria-label': 'Monthly budget' }), { hint: 'Optional — shows a budget bar on Expenses.' });
+      kindT = toggle(draft.kind === 'fixed', (v) => { draft.kind = v ? 'fixed' : 'everyday'; }, {
+        label: 'Fixed cost',
+        hint: 'Paid about once a month, like rent, bills or subscriptions. Counts toward the monthly budget, not the daily and weekly limits.',
+      });
+      kindT.input.dataset.testid = 'cat-fixed';
     }
     sync();
     const form = h('form.stack.settings-cat-form',
       h('div.settings-cat-preview', prevChip, prevName),
-      nameF, h('div.stack-sm', emojiF, suggest), colorF, budgetF);
+      nameF, h('div.stack-sm', emojiF, suggest), colorF, budgetF, kindT);
 
     return openSheet({
       title: isNew ? `New ${noun}` : `Edit ${noun}`,
@@ -452,6 +633,7 @@ async function render(root, ctx) {
     const list = S()[listKey] || [];
     const rows = list.map((c) => {
       const meta = [];
+      if (budget && c.kind === 'fixed') meta.push('Fixed cost');
       if (budget) meta.push(c.budget > 0 ? `Budget ${fmtMoney(c.budget)}/month` : 'No budget');
       if (c.id === 'other') meta.push('Default for unknown entries');
       return h('div.list-item.settings-item', { dataset: { id: c.id } },
@@ -1271,6 +1453,7 @@ async function render(root, ctx) {
   block({ id: 'appearance', title: 'Appearance', icon: 'sun', accent: '--goals', keys: ['theme', 'weekStart'], draw: drawAppearance });
   block({ id: 'regional', title: 'Regional', subtitle: 'Currency and units', icon: 'compass', accent: '--water', keys: ['currency', 'units'], draw: drawRegional });
   block({ id: 'targets', title: 'Daily targets', subtitle: 'What a good day looks like', icon: 'target', accent: '--goals', keys: ['targets', 'currency'], draw: drawTargets });
+  block({ id: 'budget', title: 'Budget', subtitle: 'Daily, weekly and monthly limits', icon: 'wallet', accent: '--expenses', keys: ['targets', 'budget', 'expenseCategories', 'currency', 'weekStart'], draw: drawBudget });
   block({ id: 'expenses', title: 'Expense categories', icon: 'receipt', accent: '--expenses', keys: ['expenseCategories', 'currency'], draw: (body, b) => drawCategoryList(body, b, { listKey: 'expenseCategories', noun: 'category', budget: true }) });
   block({ id: 'income', title: 'Income categories', icon: 'income', accent: '--profit', keys: ['incomeCategories'], draw: (body, b) => drawCategoryList(body, b, { listKey: 'incomeCategories', noun: 'category' }) });
   block({ id: 'payments', title: 'Payment methods', icon: 'wallet', accent: '--expenses', keys: ['paymentMethods'], draw: drawPayments });
@@ -1378,6 +1561,17 @@ async function render(root, ctx) {
   const onInstallChange = () => later(() => byId.get('install').redraw(), 0);
   window.addEventListener('beforeinstallprompt', onInstallChange);
   window.addEventListener('appinstalled', onInstallChange);
+
+  // Import link: #/settings/budget?import=<base64url text> opens the import with those rows (once).
+  const importCode = ctx.route.query && ctx.route.query.import;
+  if (importCode) {
+    navigate('/settings/budget', { replace: true, silent: true });
+    const text = decodeBudgetText(importCode);
+    later(() => {
+      if (text.trim()) openBudgetImport(text);
+      else toast('That budget link looks broken — try copying it again.', { type: 'error' });
+    }, 150);
+  }
 
   // Deep link: #/settings/<section>
   const want = ctx.route.params && ctx.route.params[0];

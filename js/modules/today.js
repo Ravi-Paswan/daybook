@@ -18,13 +18,17 @@
 //   date); otherwise the oldest learning due for review. Hidden when there is neither.
 // - Backup banner: lastBackupAt older than backupReminderDays (0 = off), or never backed up with ≥ 20 records.
 //   "Not now" hides it for the rest of the day (sessionStorage).
+// - Budget card (when a spending limit is set and reminders are on): the day, week and month of the shown date
+//   against their limits. When a limit is nearly used up or over on today, a banner says so at the top;
+//   "Not now" hides it until the situation gets worse (another level or another limit).
 // - If the app stays open past midnight on "today", the page follows to the new day when it becomes visible.
 
 import { db } from '../core/db.js';
 import { on, setWorkingDate } from '../core/bus.js';
 import { getSettings, learningCategory } from '../core/settings.js';
-import { todayKey, addDays, diffDays, fmtDate, relativeDay, greeting, isValidKey, fmtTime, toKey } from '../core/dates.js';
-import { fmtNumber, plural } from '../core/format.js';
+import { todayKey, addDays, diffDays, fmtDate, relativeDay, greeting, isValidKey, fmtTime, toKey, fmtMonth } from '../core/dates.js';
+import { fmtNumber, fmtMoney, plural } from '../core/format.js';
+import { budgetStatus, budgetHeadline, budgetNote, remindersOn } from '../core/budget.js';
 import { METRICS, getGoalsForDay, getDayScores, getLoggingStreak, formatMetricValue } from '../core/metrics.js';
 import {
   h, mount, icon, iconChip, button, card, dateNav, progressRing, progressBar, moodPicker, ratingInput, stepper,
@@ -46,9 +50,10 @@ const RESURFACE = [
 const METRIC_SOURCE = {
   water: 'water', sleep: 'reflection', reflection: 'reflection', calories: 'food', protein: 'food', meals: 'food',
   trainingMinutes: 'training', workouts: 'training', steps: 'training', learnings: 'learning', learningMinutes: 'learning',
-  spend: 'expenses', trades: 'trades',
+  spend: 'expenses', budgetSpend: 'expenses', trades: 'trades',
 };
 const BACKUP_DISMISS_KEY = 'daybook.today.backupDismissed';
+const BUDGET_DISMISS_KEY = 'daybook.today.budgetDismissed';
 const COUNT_STORES = ['food', 'learning', 'workouts', 'expenses', 'trades', 'days'];
 
 // ─────────────────────────────────────────────────────────────────────────────────────────── helpers
@@ -174,6 +179,8 @@ async function render(root, ctx) {
 
   // ── blocks ────────────────────────────────────────────────────────────────────────────────────
   const banner = h('div.today-banner-slot');
+  const budgetBanner = h('div.today-banner-slot.today-budget-banner-slot');
+  const budgetBox = h('div.today-budget-slot');
   const hero = h('section.card.today-hero', { 'aria-label': 'Day score' });
   const goalsBox = h('div.today-goals-slot');
   const quickBox = h('div.today-quick-slot');
@@ -183,7 +190,7 @@ async function render(root, ctx) {
   const resurfaceBox = h('div.today-resurface-slot');
 
   const grid = h('div.today-grid');
-  const page = h('div.page.today-page', header, banner, grid);
+  const page = h('div.page.today-page', header, banner, budgetBanner, grid);
   mount(root, page);
 
   // Move blocks between one column (phone order) and two columns.
@@ -192,9 +199,9 @@ async function render(root, ctx) {
     const wide = !!(mq && mq.matches);
     grid.classList.toggle('is-wide', wide);
     if (wide) {
-      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox), h('div.today-col.today-side', quickBox, waterBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox), h('div.today-col.today-side', quickBox, waterBox, budgetBox, reflectBox, resurfaceBox));
     } else {
-      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), cardsBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), budgetBox, cardsBox, reflectBox, resurfaceBox));
     }
   }
   place();
@@ -948,6 +955,98 @@ async function render(root, ctx) {
     );
   }
 
+  // ── budget: limits vs spending (js/core/budget.js) ────────────────────────────────────────────
+  const levelColor = (level) => (level === 'over' ? '--loss' : level === 'near' ? '--warning' : '--expenses');
+  const money = (v) => fmtMoney(Math.abs(v), { decimals: 0 });
+
+  function budgetRow(p, label, live) {
+    const perDay = live && p.key === 'week' && p.left > 0 && p.daysLeft > 1 ? ` · about ${money(p.left / p.daysLeft)} a day` : '';
+    return h(
+      'div.today-budget-row',
+      { class: `is-${p.level}`, dataset: { period: p.key } },
+      h('div.today-budget-top', h('span.today-budget-label', label), h('span.today-budget-nums', `${money(p.spent)} of ${money(p.limit)}`)),
+      progressBar(p.limit > 0 ? p.spent / p.limit : 0, { accent: levelColor(p.level), over: p.level === 'over', height: 6, label: `${label}: ${money(p.spent)} of ${money(p.limit)}` }),
+      h('div.today-budget-left', (p.left >= 0 ? `${money(p.left)} left` : `${money(p.left)} over`) + perDay)
+    );
+  }
+
+  async function drawBudget() {
+    const my = seq;
+    if (!remindersOn(getSettings())) {
+      mount(budgetBox);
+      mount(budgetBanner);
+      return;
+    }
+    let st = null;
+    try {
+      st = await budgetStatus(date);
+    } catch (err) {
+      console.warn('[today] budget status failed', err);
+    }
+    if (disposed || my !== seq) return;
+    const head = budgetHeadline(st);
+    if (!st || !head) {
+      mount(budgetBox);
+      mount(budgetBanner);
+      return;
+    }
+    const t = todayKey();
+    const isToday = date === t;
+    const weekLive = st.week.from <= t && t <= st.week.to;
+    const monthLive = st.month.from <= t && t <= st.month.to;
+    const rows = [
+      st.day.limit > 0 ? budgetRow(st.day, isToday ? 'Today' : relativeDay(date), isToday) : null,
+      st.week.limit > 0 ? budgetRow(st.week, weekLive ? 'This week' : `Week of ${fmtDate(st.week.from, 'short')}`, weekLive) : null,
+      st.month.limit > 0 ? budgetRow(st.month, monthLive ? 'This month' : fmtMonth(st.month.from.slice(0, 7)), monthLive) : null,
+    ];
+    remount(
+      budgetBox,
+      card({
+        title: 'Budget',
+        subtitle: head.text,
+        icon: 'wallet',
+        accent: levelColor(head.level),
+        class: ['today-budget', `is-${head.level}`],
+        actions: [button({ label: 'Open Expenses', icon: 'chevron-right', iconOnly: true, variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('/expenses'), 'data-fk': 'budget-open' })],
+        children: [
+          h('div.today-budget-rows', rows),
+          st.hasFixed && (st.day.limit > 0 || st.week.limit > 0) ? h('p.today-budget-note', 'Daily and weekly limits leave out fixed costs.') : null,
+        ],
+      })
+    );
+
+    const note = isToday ? budgetNote(st, { today: t }) : null;
+    const sig = note && st.worst ? `${t}|${st.worst.key}|${st.worst.level}` : '';
+    if (!note || note.level === 'ok' || ssGet(BUDGET_DISMISS_KEY) === sig) {
+      mount(budgetBanner);
+      return;
+    }
+    remount(
+      budgetBanner,
+      h(
+        'div.callout.today-banner.today-budget-banner',
+        { role: 'status', class: `is-${note.level}`, style: { '--accent': note.level === 'over' ? 'var(--loss)' : 'var(--warning)' } },
+        icon('wallet', { size: 20 }),
+        h('div.today-banner-text', h('strong', note.level === 'over' ? 'Over budget' : 'Budget check'), h('span', ` ${note.text}`)),
+        h(
+          'div.today-banner-actions',
+          button({ label: 'See spending', size: 'sm', variant: 'secondary', onClick: () => ctx.navigate('/expenses'), 'data-fk': 'budget-banner-go' }),
+          button({
+            label: 'Not now',
+            icon: 'x',
+            iconOnly: true,
+            size: 'sm',
+            variant: 'ghost',
+            onClick: () => {
+              ssSet(BUDGET_DISMISS_KEY, sig);
+              mount(budgetBanner);
+            },
+          })
+        )
+      )
+    );
+  }
+
   // ── orchestration ─────────────────────────────────────────────────────────────────────────────
   function drawAll(first) {
     drawHeader();
@@ -956,7 +1055,7 @@ async function render(root, ctx) {
       goalsSkeleton();
     }
     drawQuick();
-    return Promise.allSettled([drawScore(), drawWater(), drawCards(first), drawReflection(false), drawResurface(), drawBanner()]);
+    return Promise.allSettled([drawScore(), drawWater(), drawCards(first), drawReflection(false), drawResurface(), drawBanner(), drawBudget()]);
   }
 
   function setDate(d, fromOutside) {
@@ -979,11 +1078,11 @@ async function render(root, ctx) {
   await Promise.race([drawAll(true), new Promise((r) => setTimeout(r, 350))]);
 
   // Re-draw on changes.
-  let dirty = { score: false, water: false, cards: false, reflect: false, resurface: false, banner: false };
+  let dirty = { score: false, water: false, cards: false, reflect: false, resurface: false, banner: false, budget: false };
   const flushRefresh = debounce(() => {
     if (disposed) return;
     const d = dirty;
-    dirty = { score: false, water: false, cards: false, reflect: false, resurface: false, banner: false };
+    dirty = { score: false, water: false, cards: false, reflect: false, resurface: false, banner: false, budget: false };
     if (d.header) drawHeader();
     if (d.quick) drawQuick();
     if (d.score) drawScore();
@@ -992,6 +1091,7 @@ async function render(root, ctx) {
     if (d.reflect) drawReflection(true);
     if (d.resurface) drawResurface();
     if (d.banner) drawBanner();
+    if (d.budget) drawBudget();
   }, 90);
   const mark = (...keys) => {
     keys.forEach((k) => (dirty[k] = true));
@@ -1001,7 +1101,7 @@ async function render(root, ctx) {
   offs.push(
     on('db:change', (e) => {
       const store = e && e.store;
-      if (store === '*') return mark('score', 'water', 'cards', 'reflect', 'resurface', 'banner');
+      if (store === '*') return mark('score', 'water', 'cards', 'reflect', 'resurface', 'banner', 'budget');
       if (store === 'goals') return mark('score');
       if (store === 'meta') return;
       if (store === 'days') {
@@ -1014,8 +1114,9 @@ async function render(root, ctx) {
       }
       mark('score', 'cards', 'banner');
       if (store === 'learning') mark('resurface');
+      if (store === 'expenses') mark('budget');
     }),
-    on('settings:change', () => mark('header', 'quick', 'score', 'water', 'cards', 'banner'))
+    on('settings:change', () => mark('header', 'quick', 'score', 'water', 'cards', 'banner', 'budget'))
   );
 
   // Flush typing when the page is hidden / unloaded; follow midnight.

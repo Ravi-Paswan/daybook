@@ -20,6 +20,7 @@ import * as F from '../../js/core/format.js';
 import * as M from '../../js/core/metrics.js';
 import * as B from '../../js/core/backup.js';
 import * as C from '../../js/modules/trades/calc.js';
+import * as BU from '../../js/core/budget.js';
 
 // ---------------------------------------------------------------------------------------------------
 // Tiny harness
@@ -879,7 +880,7 @@ test('defaultGoals(settings)', () => {
   const s1 = deepMerge(DEFAULT_SETTINGS, { targets: { dailySpend: 500, water: 10 }, currency: 'INR' });
   const g1 = M.defaultGoals(s1);
   eq(g1.length, 7);
-  const spend = g1.find((g) => g.metric === 'spend');
+  const spend = g1.find((g) => g.metric === 'budgetSpend'); // the daily limit counts everyday spending
   eq([spend.comparator, spend.target], ['lte', 500]);
   eq(g1.find((g) => g.metric === 'water').target, 10);
   eq(g1.find((g) => g.metric === 'trainingMinutes').target, 30);
@@ -889,7 +890,7 @@ test('defaultGoals(settings)', () => {
   g1.forEach((g, i) => {
     assert(g.id && g.title && g.icon && g.color && g.color.startsWith('--') && g.active === true && g.kind === 'metric', `fields ${g.id}`);
     eq(g.order, i);
-    eq(g.comparator, g.metric === 'spend' ? 'lte' : 'gte');
+    eq(g.comparator, g.metric === 'budgetSpend' ? 'lte' : 'gte');
   });
 });
 
@@ -904,6 +905,122 @@ test('formatMetricValue', () => {
 });
 
 // ------------------------------------------------------------------------------------------- backup
+group('budget');
+
+// A made-up budget, copied the way a spreadsheet gives it: summary rows, then the table (tabs, shown values).
+const SHEET = [
+  'Monthly budget',
+  'Salary\t₹50,000',
+  'Fixed costs\t₹9,000',
+  '',
+  'Item\tPlanned\tSpent\tLeft\tType\tNote',
+  'Rent\t₹8,000\t\t₹8,000\tFixed\t',
+  'Phone\t₹1,000\t\t₹1,000\tFixed\tprepaid',
+  'Eating out\t₹3,000\t\t₹3,000\tEveryday\t"eat less"',
+  'Shopping\t₹0\t\t₹0\tEveryday\t',
+  'Anything else\t₹650\t\t₹650\tEveryday\t',
+  'Savings transfer\t₹20,000\t\t₹20,000\tSavings\tpay yourself first',
+].join('\n');
+
+test('parseAmount reads shown money values', () => {
+  eq(['₹5,000', 'Rs. 300', '1,234.50', ' 69 ', '$12', '0', '', 'Fixed', '-5', '12abc'].map(BU.parseAmount), [5000, 300, 1234.5, 69, 12, 0, null, null, null, null]);
+});
+
+test('parseBudgetTable: header row, summary rows above it ignored, types read', () => {
+  const p = BU.parseBudgetTable(SHEET);
+  eq(p.header, true);
+  eq(p.items.map((i) => [i.name, i.amount, i.kind]), [
+    ['Rent', 8000, 'fixed'], ['Phone', 1000, 'fixed'], ['Eating out', 3000, 'everyday'], ['Shopping', 0, 'everyday'],
+    ['Anything else', 650, 'everyday'], ['Savings transfer', 20000, 'savings'],
+  ]);
+});
+
+test('parseBudgetTable: no header, CSV with quotes, duplicate names added up', () => {
+  const p = BU.parseBudgetTable('Rent,"12,000",Fixed\nCoffee,300\ncoffee,200\nNotes only\n"Cash, family",1500,Everyday');
+  eq(p.header, false);
+  eq(p.items.map((i) => [i.name, i.amount, i.kind]), [['Rent', 12000, 'fixed'], ['Coffee', 500, 'everyday'], ['Cash, family', 1500, 'everyday']]);
+  eq(p.skipped, ['Notes only']);
+  eq(BU.parseBudgetTable('').items, []);
+});
+
+test('planBudget: updates same-named categories, adds the rest, tidies unused ones', () => {
+  const plan = BU.planBudget(BU.parseBudgetTable(SHEET), { categories: DEFAULT_SETTINGS.expenseCategories, usedIds: new Set(['food', 'transport']), tidy: true });
+  eq(plan.categories.map((c) => c.id), ['rent', 'phone', 'eating-out', 'shopping', 'food', 'transport', 'other']);
+  const by = Object.fromEntries(plan.categories.map((c) => [c.id, c]));
+  eq([by.rent.name, by.rent.budget, by.rent.kind, by.rent.emoji], ['Rent', 8000, 'fixed', '🏠'], 'rent keeps its emoji');
+  eq([by.phone.kind, by.phone.emoji, by['eating-out'].emoji], ['fixed', '📱', '🍽️']);
+  eq([by.other.name, by.other.budget, by.other.kind], ['Anything else', 650, 'everyday'], '"Anything else" is the fallback Other');
+  eq(by.food.name, 'Food & dining', 'used categories stay untouched');
+  eq(plan.changes.added.map((c) => c.name), ['Phone', 'Eating out']);
+  eq(plan.changes.removed.length, 9);
+  eq(plan.changes.kept.map((c) => c.id), ['food', 'transport']);
+  eq(plan.totals, { fixed: 9000, everyday: 3650, savings: 20000 });
+  eq(plan.targets, { dailySpend: 120, weeklySpend: 842, monthlyBudget: 12650 });
+  eq(plan.savings, 20000);
+  eq(new Set(plan.categories.map((c) => c.color)).size, plan.categories.length, 'distinct colours');
+  const keep = BU.planBudget(BU.parseBudgetTable(SHEET), { categories: DEFAULT_SETTINGS.expenseCategories, tidy: false });
+  eq(keep.categories.length, 14 + 2, 'tidy off keeps every category');
+  eq(keep.categories[keep.categories.length - 1].id, 'other', 'Other stays last');
+});
+
+test('levelOf and the limits from totals', () => {
+  eq([BU.levelOf(0, 0), BU.levelOf(79, 100), BU.levelOf(80, 100), BU.levelOf(100, 100), BU.levelOf(100.5, 100)], ['none', 'ok', 'near', 'near', 'over']);
+  eq(BU.limitsFromTotals({ fixed: 0, everyday: 0 }), { dailySpend: 0, weeklySpend: 0, monthlyBudget: 0 });
+  eq(BU.categoryTotals([{ kind: 'fixed', budget: 500 }, { budget: 200 }, { budget: 0 }, { kind: 'fixed', budget: 0 }]), { fixed: 500, everyday: 200, fixedCount: 2, everydayCount: 1 });
+});
+
+test('budgetStatus: fixed costs count toward the month only', async () => {
+  const plan = BU.planBudget(BU.parseBudgetTable(SHEET), { categories: DEFAULT_SETTINGS.expenseCategories, usedIds: new Set(['food']) });
+  const settings = { weekStart: 1, targets: plan.targets, expenseCategories: plan.categories };
+  const rows = [
+    { date: '2027-01-13', type: 'expense', amount: 100, category: 'eating-out' },
+    { date: '2027-01-13', type: 'expense', amount: 8000, category: 'rent' },
+    { date: '2027-01-11', type: 'expense', amount: 600, category: 'shopping' },
+    { date: '2027-01-05', type: 'expense', amount: 300, category: 'food' },
+    { date: '2027-01-13', type: 'income', amount: 50000, category: 'salary' },
+  ];
+  const st = await BU.budgetStatus('2027-01-13', { settings, rows });
+  eq([st.day.spent, st.day.left, st.day.level, st.day.fixed], [100, 20, 'near', 8000], 'day');
+  eq([st.week.from, st.week.to, st.week.spent, st.week.left, st.week.level, st.week.daysLeft], ['2027-01-11', '2027-01-17', 700, 142, 'near', 5], 'week');
+  eq([st.month.spent, st.month.everyday, st.month.fixed, st.month.level, st.month.daysLeft], [9000, 1000, 8000, 'ok', 19], 'month');
+  eq([st.level, st.worst.key, st.hasFixed], ['near', 'day', true]);
+  const note = BU.budgetNote(st, { today: '2027-01-13' });
+  eq(note.level, 'near');
+  assert(/20 left today\. .*142 left this week\./.test(note.text), note.text);
+  const fixed = BU.budgetNote(st, { fixed: true, today: '2027-01-13' });
+  assert(fixed.level === 'ok' && /3,650 left this month\./.test(fixed.text), fixed.text);
+  eq(BU.budgetNote(st, { today: '2027-02-01' }), null, 'no running period → no note');
+  const over = await BU.budgetStatus('2027-01-13', { settings, rows: [...rows, { date: '2027-01-13', type: 'expense', amount: 50, category: 'other' }] });
+  const o = BU.budgetNote(over, { today: '2027-01-13' });
+  assert(o.level === 'over' && /30 over today’s limit\. .*92 left this week\./.test(o.text), o.text);
+  eq(await BU.budgetStatus('2027-01-13', { settings: { targets: {} }, rows }), null, 'no limits → null');
+});
+
+test('budgetStatus reads the database; budgetSpend leaves fixed costs out', async () => {
+  await resetStores();
+  const cats = [...DEFAULT_SETTINGS.expenseCategories.map((c) => (c.id === 'rent' ? { ...c, kind: 'fixed' } : c))];
+  await updateSettings({ expenseCategories: cats, targets: { dailySpend: 200, weeklySpend: 1000, monthlyBudget: 20000 } });
+  await db.put('expenses', { date: TODAY, time: '09:00', type: 'expense', amount: 150, category: 'food' });
+  await db.put('expenses', { date: TODAY, time: '10:00', type: 'expense', amount: 9000, category: 'rent' });
+  const st = await BU.budgetStatus(TODAY);
+  eq([st.day.spent, st.day.fixed, st.day.level], [150, 9000, 'ok']);
+  eq(st.month.spent, 9150);
+  const m = await M.getDayMetrics(TODAY);
+  eq([m.spend, m.budgetSpend], [9150, 150]);
+  eq(BU.remindersOn(), true);
+  await updateSettings({ budget: { reminders: false } });
+  eq(BU.remindersOn(), false);
+  await updateSettings({ expenseCategories: DEFAULT_SETTINGS.expenseCategories, targets: { dailySpend: 0, weeklySpend: 0, monthlyBudget: 0 }, budget: { reminders: true } });
+  await resetStores();
+});
+
+test('budget import links round-trip any text', () => {
+  const code = BU.encodeBudgetText(SHEET);
+  assert(/^[A-Za-z0-9_-]+$/.test(code), 'URL-safe');
+  eq(BU.decodeBudgetText(code), SHEET);
+  eq(BU.decodeBudgetText('%%%'), '');
+});
+
 group('backup');
 
 const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 255, 1, 2]);

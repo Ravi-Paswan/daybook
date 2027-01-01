@@ -513,3 +513,16 @@ button.today-item:active { background: var(--press); }
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
 }
+
+/* ───────────────────────────── budget (limits vs spending) */
+.today-budget-banner-slot:empty { display: none; }
+.today-budget-rows { display: grid; gap: var(--s-3); }
+.today-budget-top { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-2); margin-bottom: 6px; font-size: var(--fs-sm); }
+.today-budget-label { font-weight: 650; color: var(--text); }
+.today-budget-nums { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.today-budget-left { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.today-budget-row.is-near .today-budget-left { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
+.today-budget-row.is-over .today-budget-left { color: var(--loss); font-weight: 600; }
+.today-budget.is-near .card-subtitle { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
+.today-budget.is-over .card-subtitle { color: var(--loss); font-weight: 600; }
+.today-budget-note { margin: var(--s-3) 0 0; font-size: var(--fs-xs); color: var(--text-3); }

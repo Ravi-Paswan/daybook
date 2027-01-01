@@ -61,7 +61,8 @@ function defaultTarget(metric) {
     case 'trainingMinutes': return pos(t.trainingMinutes, 30);
     case 'steps': return pos(t.steps, 8000);
     case 'learningMinutes': return 20;
-    case 'spend': return Number(t.dailySpend) > 0 ? Number(t.dailySpend) : 500;
+    case 'spend':
+    case 'budgetSpend': return Number(t.dailySpend) > 0 ? Number(t.dailySpend) : 500;
     case 'sleep': return pos(t.sleep, 8);
     default: return 1;
   }
@@ -83,6 +84,7 @@ function autoTitle(d) {
     case 'learnings': return n === 1 ? 'Learn one new thing' : `Learn ${num(n)} new things`;
     case 'learningMinutes': return n === 20 ? 'Read 20 min' : `Learn for ${fmtDuration(n)}`;
     case 'spend': return lte ? (n === 0 ? 'No-spend day' : `Spend at most ${fmtMoney(n)}`) : `Spend ${fmtMoney(n)}`;
+    case 'budgetSpend': return lte ? (n === 0 ? 'No everyday spending' : `Everyday spending at most ${fmtMoney(n)}`) : `Everyday spending ${fmtMoney(n)}`;
     case 'sleep': return `Sleep ${num(n)} hours`;
     case 'reflection': return 'Write a reflection';
     case 'trades': return n === 1 ? 'Journal a trade' : `Journal ${num(n)} trades`;
