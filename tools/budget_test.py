@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Budget reminders end to end: import a budget from a link and by pasting, the reminder after each expense,
-the "Left to spend" card at the top of Today and the banner, the Expenses tiles, the Fixed cost switch, the
+the "Left to spend" card at the bottom of Today and the banner, the Expenses tiles, the Fixed cost switch, the
 phone-notification settings, the set-up prompt when there's no budget, and turning reminders off.
 
     <venv python> tools/budget_test.py
@@ -117,8 +117,12 @@ def main():
         page.wait_for_selector(".today-budget", timeout=5000)
         card = page.locator(".today-budget")
         check("is-over" in (card.get_attribute("class") or ""), "Today's Left to spend card is red")
-        first = page.evaluate("() => !!(document.querySelector('.today-budget').compareDocumentPosition(document.querySelector('.today-hero')) & Node.DOCUMENT_POSITION_FOLLOWING)")
-        check(first, "the card comes before the day score (top of Today)")
+        last = page.evaluate("""() => {
+            const card = document.querySelector('.today-budget');
+            const col = card.closest('.today-col');
+            return !!col && col.lastElementChild.contains(card) && !!(document.querySelector('.today-modules').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+        }""")
+        check(last, "the card is last in its column, after the journal cards")
         figs = card.locator(".today-left-fig")
         check(figs.count() == 2, f"two big figures: today and this month ({figs.count()})")
         day_fig = card.locator(".today-left-fig[data-period='day']").inner_text()
@@ -186,8 +190,9 @@ def main():
         check(goal["metric"] == "budgetSpend" and goal["target"] == 99, f"spending goal follows the daily limit ({goal['metric']}, {goal['target']})")
         goto_route(page, "#/today")
         page.wait_for_selector(".today-budget")
-        box = page.locator(".today-budget").bounding_box()
-        check(box is not None and box["y"] < 400, f"on a phone the card is near the top ({box and round(box['y'])}px)")
+        last = page.evaluate("() => { const c = document.querySelector('.today-budget'); const col = c.closest('.today-col'); return col.lastElementChild.contains(c); }")
+        check(last, "on a phone the card is at the bottom of Today")
+        page.locator(".today-budget").scroll_into_view_if_needed()
         m = page.locator(".today-left-fig[data-period='month']").inner_text()
         check("₹2,960" in m, f"phone: this month ₹3,000 − ₹40 = ₹2,960 left ({m!r})")
         page.screenshot(path=os.path.join(OUT_DIR, "budget-today-phone.png"))

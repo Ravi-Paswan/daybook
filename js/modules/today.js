@@ -18,7 +18,7 @@
 //   date); otherwise the oldest learning due for review. Hidden when there is neither.
 // - Backup banner: lastBackupAt older than backupReminderDays (0 = off), or never backed up with ≥ 20 records.
 //   "Not now" hides it for the rest of the day (sessionStorage).
-// - "Left to spend" card, first on the page (when a spending limit is set and reminders are on): how much of the
+// - "Left to spend" card, last on the page (when a spending limit is set and reminders are on): how much of the
 //   everyday limits is left on the shown day and its month — fixed costs, subscriptions and savings are not
 //   counted, and the card says so (fixed costs paid of planned · savings goal). A week line when a weekly limit
 //   is set. When no budget is set, a small card offers to set one up ("Not now" → settings.budget.hidePrompt).
@@ -193,7 +193,7 @@ async function render(root, ctx) {
   const resurfaceBox = h('div.today-resurface-slot');
 
   const grid = h('div.today-grid');
-  const page = h('div.page.today-page', header, banner, budgetBanner, budgetBox, grid);
+  const page = h('div.page.today-page', header, banner, budgetBanner, grid);
   mount(root, page);
 
   // Move blocks between one column (phone order) and two columns.
@@ -202,9 +202,9 @@ async function render(root, ctx) {
     const wide = !!(mq && mq.matches);
     grid.classList.toggle('is-wide', wide);
     if (wide) {
-      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox), h('div.today-col.today-side', quickBox, waterBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox, budgetBox), h('div.today-col.today-side', quickBox, waterBox, reflectBox, resurfaceBox));
     } else {
-      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), cardsBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), cardsBox, reflectBox, resurfaceBox, budgetBox));
     }
   }
   place();

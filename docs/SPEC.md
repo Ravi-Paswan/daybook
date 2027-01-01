@@ -597,7 +597,7 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
 - **Resurface** card: a past learning from 7/30/90/365 days ago (or a due review) with a link to review.
 - Backup reminder banner when `lastBackupAt` is older than `backupReminderDays` (or never and the user
   has ≥ 20 records): "Back up your journal" → Settings.
-- **Left to spend** card, first on the page (a limit set and reminders on): two big figures, what's left of the
+- **Left to spend** card, last on the page (a limit set and reminders on): two big figures, what's left of the
   daily limit and of the monthly everyday limit (with ₹/day), with bars (amber ≥ 80 %, red over), a week line
   when a weekly limit is set, and what's not counted (fixed costs & subscriptions paid of planned · savings
   goal). No budget yet → a small "Set a spending budget" card ("Not now" → `budget.hidePrompt`). On today, a

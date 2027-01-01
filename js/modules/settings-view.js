@@ -374,7 +374,7 @@ async function render(root, ctx) {
 
     const remind = toggle(bud.reminders !== false, (v) => save(b, { budget: { reminders: v } }), {
       label: 'Budget reminders',
-      hint: 'A note after each expense with what’s left, and a “Left to spend” card at the top of Today that turns amber near a limit and red when you’re over.',
+      hint: 'A note after each expense with what’s left, and a “Left to spend” card on Today that turns amber near a limit and red when you’re over.',
     });
     remind.input.dataset.fk = 'b-reminders';
 
