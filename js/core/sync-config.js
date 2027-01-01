@@ -5,3 +5,7 @@
 
 export const SYNC_URL = 'https://rvqjurcnzvdqfqtqphrf.supabase.co';
 export const SYNC_KEY = 'sb_publishable_kQoGWiYpgQtpijaKn7OYKg_gId2bPT2';
+
+// Web Push (phone notifications for budget reminders). The PUBLIC half of the VAPID key pair — the private half
+// is the VAPID_PRIVATE_KEY secret of the budget-push Edge Function and never leaves Supabase.
+export const VAPID_PUBLIC_KEY = 'BLrbmTquKnvmALqt7yJaPyJ8mzIOhCUlolCDtWtJwk9cwVZcCeqMukX-224euRqFlse2VWUFxpl0IJ24CiYnY8M';

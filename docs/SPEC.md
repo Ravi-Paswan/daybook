@@ -301,8 +301,11 @@ export function tradingAccount(id)
   weekStart: 1 /*0 Sun, 1 Mon*/, units: { weight: 'kg', distance: 'km' },
   targets: { calories: 2200, protein: 100, water: 8, glassMl: 250, trainingMinutes: 30,
              weeklyTrainingMinutes: 150, sleep: 8, steps: 8000,
-             dailySpend: 0 /*everyday spending*/, weeklySpend: 0 /*everyday spending*/, monthlyBudget: 0 /*all spending*/ },
-  budget: { reminders: true, savings: 0 /*monthly goal, never counted as spending*/, importedAt: null },
+             dailySpend: 0 /*everyday spending*/, weeklySpend: 0 /*everyday spending*/,
+             monthlySpend: 0 /*everyday spending; 0 → sum of everyday category budgets*/, monthlyBudget: 0 /*all spending*/ },
+  budget: { reminders: true, savings: 0 /*monthly goal, never counted as spending*/, importedAt: null,
+            hidePrompt: false /*Today's "Set a spending budget" card dismissed*/,
+            push: { morning: '09:00', evening: '21:00' /*'HH:MM' or null = off*/, alerts: true, tz: null } },
   expenseCategories: [ {id:'food', name:'Food & dining', emoji:'🍽️', color:'#f97316', budget:0},
      groceries 🛒, transport 🚕, bills 💡 (Bills & utilities), rent 🏠, shopping 🛍️, health 💊,
      entertainment 🎬, education 📚, fitness 🏋️, travel ✈️, gifts 🎁, subscriptions 🔁, other 📦 ],
@@ -330,17 +333,35 @@ export function tradingAccount(id)
 ```
 (Each category object: `{id, name, emoji, color, budget?}`; colors are distinct, pleasant hex values. Expense
 categories may also carry `kind: 'fixed' | 'everyday'` (missing = everyday): fixed costs count toward the
-monthly budget only, not the daily and weekly limits.)
+monthly total budget only, not the daily, weekly and monthly everyday limits.)
 
 #### 3.3.2 Budget (`js/core/budget.js`)
 `budgetLimits()`, `hasBudget()`, `remindersOn()`, `fixedCategoryIds()`, `levelOf(spent, limit)` → `'none'|'ok'|
-'near'(≥ 80 %)|'over'`, `budgetStatus(date, {settings, rows})` → `{day, week, month}` for the periods that contain
-`date` (day and week count everyday spending, month counts everything), `budgetNote(status, {fixed})` (the line
-added to the save toast), `budgetHeadline(status)`, `parseBudgetTable(text)` (spreadsheet paste: TSV/CSV, header
-row optional), `planBudget(parsed, {categories, usedIds, tidy})` → new categories + limits
-(daily = everyday × 12 ÷ 365, weekly = everyday × 12 ÷ 52, monthly = fixed + everyday),
+'near'(≥ 80 %)|'over'`, `budgetStatus(date, {settings, rows})` → `{day, week, month, total, fixed:{planned, paid},
+savings}` for the periods that contain `date` (day, week and month count everyday spending; total counts
+everything), `warnPeriods(status)` (the total only warns when no everyday monthly limit is set: fixed costs paid
+early would make it look nearly used up), `budgetNote(status, {fixed})` (the line added to the save toast; after a
+day warning it adds what's left this month; a fixed cost reports fixed costs paid of planned),
+`budgetHeadline(status)`, `parseBudgetTable(text)` (spreadsheet paste: TSV/CSV, header row optional),
+`planBudget(parsed, {categories, usedIds, tidy})` → new categories + limits
+(daily = everyday × 12 ÷ 365, weekly = everyday × 12 ÷ 52, monthly limit = everyday, monthly total = fixed + everyday),
 `encodeBudgetText` / `decodeBudgetText` (the `#/settings/budget?import=` link). DayMetrics has `budgetSpend`
 (spending without fixed costs); the "Spend at most" goal uses it.
+
+#### 3.3.3 Phone notifications (`js/core/push.js`, `supabase/functions/budget-push`, `supabase/push.sql`)
+Web Push with VAPID; needs an account (the server reads the synced settings and expenses). `pushSupport()` →
+`{ok, reason}` (`unsupported` | `ios-install`: iPhone/iPad needs the Home Screen app, iOS 16.4+ | `denied` |
+`signed-out`), `enablePush()` (permission → `pushManager.subscribe` with the public key in `sync-config.js` →
+function `subscribe`), `disablePush()`, `sendTestPush()`. The service worker shows `{title, body, tag, url}`
+(tag `daybook-budget`, so a newer reminder replaces an older one; links outside the app open Today).
+The Edge Function (JWT verification off; checks the session itself, or `x-cron-secret` for `run`) stores
+subscriptions (only real push-service hosts), and every 15 minutes (pg_cron → pg_net) sends per user at most
+one of: an alert when a daily / weekly / monthly limit reaches 80 % or is over (two limits at the same level share
+one message; not 23:00–07:00), the morning note (what's left today and this month, ₹/day), the evening check
+(spent today vs the limit, month left). Each goes out once (`push_log`), the notes within 3 h of their time, in
+`budget.push.tz` (else the device's zone, else Asia/Kolkata). Expired subscriptions (404/410) are deleted.
+Secrets: `VAPID_PRIVATE_KEY`, `CRON_SECRET`, optional `ALLOWED_EMAILS`. Its budget arithmetic repeats
+`budget.js`: keep them in step. Tested by `tools/push_test.py`.
 
 ### 3.4 `js/core/router.js`
 Hash routes: `#/<id>/<param1>/<param2>?a=b`.
@@ -576,9 +597,12 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
 - **Resurface** card: a past learning from 7/30/90/365 days ago (or a due review) with a link to review.
 - Backup reminder banner when `lastBackupAt` is older than `backupReminderDays` (or never and the user
   has ≥ 20 records): "Back up your journal" → Settings.
-- **Budget** card (a limit set and reminders on): today / this week / this month of the shown date against
-  their limits, with bars (amber ≥ 80 %, red over). On today, a banner at the top when a limit is nearly used up
-  or over ("Not now" hides it until it gets worse: another limit or level).
+- **Left to spend** card, first on the page (a limit set and reminders on): two big figures, what's left of the
+  daily limit and of the monthly everyday limit (with ₹/day), with bars (amber ≥ 80 %, red over), a week line
+  when a weekly limit is set, and what's not counted (fixed costs & subscriptions paid of planned · savings
+  goal). No budget yet → a small "Set a spending budget" card ("Not now" → `budget.hidePrompt`). On today, a
+  banner at the top when a limit is nearly used up or over ("Not now" hides it until it gets worse: another
+  limit or level).
 - Quick action exported by Today: none (Reflection is reached via the card).
 
 ### 4.2 Food (`food.js`, route `food`)
@@ -634,8 +658,8 @@ The home screen and daily journal. Sets `state.date` (emit `'state:date'`).
   counts planned fixed costs as due early), income, net, daily average, and today's spend. With budget limits
   set: Today and This week tiles count everyday spending against `dailySpend` / `weeklySpend` (amber ≥ 80 %,
   red when over) and come right after the Spent tile.
-- Saving an expense (reminders on) adds what's left today / this week / this month to the toast, as a warning
-  when nearly used up or over. A fixed-cost expense only mentions the month.
+- Saving an expense (reminders on) adds what's left today and this month to the toast, as a warning when
+  nearly used up or over. A fixed-cost expense only reports fixed costs paid of planned.
 - Category breakdown: donut + ranked list with per-category budget bars (budget from category.budget).
 - Daily spend bar chart for the month (limit line = `targets.dailySpend` if set). "Everyday" leaves out fixed
   costs and one-off big items; a day is "over" when its everyday spending passes the daily limit.
@@ -725,9 +749,11 @@ localStorage (try/catch). Also searches `days` (intention/wins/reflection/gratit
 ### 4.11 Settings (`settings-view.js`, route `settings`)
 Sections: Profile (name), Appearance (theme segmented System/Light/Dark, week start), Regional
 (currency select from CURRENCIES, weight & distance units), Daily targets (the non-money `targets`), **Budget**
-(daily / weekly limits for everyday spending, monthly budget, reminders switch, the plan from category budgets
-with "Set limits from category budgets", and **Import budget…**: paste rows from a spreadsheet → preview →
-categories + limits + savings goal; `#/settings/budget?import=<base64url>` opens it prefilled), Expense
+(daily / weekly / monthly limits for everyday spending, monthly total budget, reminders switch, the plan from
+category budgets with "Set limits from category budgets", **Phone notifications** (this device on/off, morning and
+evening times or Off, alerts switch, Send a test notification), and **Import budget…**: paste rows from a
+spreadsheet → preview → categories + limits + savings goal; `#/settings/budget?import=<base64url>` opens it
+prefilled), Expense
 categories (add / rename / emoji / color / monthly budget / fixed cost / delete), Income categories, Payment
 methods, Learning categories, Workout types, Trading (currency override, accounts with starting
 balance, setups, mistakes, emotions, rules), **Data & backup** (last backup date, Download backup,

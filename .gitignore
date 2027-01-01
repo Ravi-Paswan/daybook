@@ -2,3 +2,6 @@ out/
 __pycache__/
 *.pyc
 .claude/
+
+# Secrets and filled-in setup files for the Supabase project (never committed)
+supabase/local/

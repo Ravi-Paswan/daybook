@@ -515,14 +515,20 @@ button.today-item:active { background: var(--press); }
 }
 
 /* ───────────────────────────── budget (limits vs spending) */
-.today-budget-banner-slot:empty { display: none; }
-.today-budget-rows { display: grid; gap: var(--s-3); }
-.today-budget-top { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-2); margin-bottom: 6px; font-size: var(--fs-sm); }
-.today-budget-label { font-weight: 650; color: var(--text); }
-.today-budget-nums { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.today-budget-left { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
-.today-budget-row.is-near .today-budget-left { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
-.today-budget-row.is-over .today-budget-left { color: var(--loss); font-weight: 600; }
+.today-banner-slot:empty { display: none; }
+.today-budget-slot:empty { display: none; }
+.today-left { display: grid; gap: var(--s-4); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.today-left[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+.today-left-label { font-size: var(--fs-xs); font-weight: 650; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
+.today-left-amount { margin: 2px 0 0; font-size: clamp(1.5rem, 1.1rem + 1.6vw, 2.1rem); font-weight: 750; line-height: 1.15; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.today-left-sub { margin: 2px 0 8px; font-size: var(--fs-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.today-left-fig.is-near .today-left-amount { color: color-mix(in srgb, var(--warning) 75%, var(--text)); }
+.today-left-fig.is-over .today-left-amount { color: var(--loss); }
+.today-budget-week { margin: var(--s-3) 0 0; font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.today-budget-week strong { color: var(--text); font-weight: 650; }
+.today-budget-week.is-near { color: color-mix(in srgb, var(--warning) 80%, var(--text)); }
+.today-budget-week.is-over { color: var(--loss); }
 .today-budget.is-near .card-subtitle { color: color-mix(in srgb, var(--warning) 80%, var(--text)); font-weight: 600; }
 .today-budget.is-over .card-subtitle { color: var(--loss); font-weight: 600; }
+.today-budget-setup-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .today-budget-note { margin: var(--s-3) 0 0; font-size: var(--fs-xs); color: var(--text-3); }

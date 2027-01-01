@@ -30,14 +30,18 @@ export const DEFAULT_SETTINGS = {
     steps: 8000,
     dailySpend: 0, // daily limit for everyday spending (fixed-cost categories left out)
     weeklySpend: 0, // weekly limit for everyday spending
-    monthlyBudget: 0, // monthly budget for all spending
+    monthlySpend: 0, // monthly limit for everyday spending (0 → sum of everyday category budgets)
+    monthlyBudget: 0, // monthly total for all spending, fixed costs included
   },
   // Budget reminders (js/core/budget.js). Expense categories may carry kind:'fixed' (counts toward the
   // monthly budget only) — anything else is everyday spending.
   budget: {
-    reminders: true, // a note after each expense + the Budget card on Today
+    reminders: true, // a note after each expense + the "Left to spend" card on Today
     savings: 0, // monthly savings goal (shown, never counted as spending)
     importedAt: null, // ISO time of the last import from a spreadsheet
+    hidePrompt: false, // "Set up your budget" card on Today dismissed
+    // Phone notifications (supabase/functions/budget-push): times are local 'HH:MM' or null (off).
+    push: { morning: '09:00', evening: '21:00', alerts: true, tz: null },
   },
   expenseCategories: [
     cat('food', 'Food & dining', '🍽️', '#f97316', { budget: 0 }),

@@ -19,7 +19,7 @@
  * All paths are relative to this file, so the app works from a sub-folder (e.g. GitHub Pages).
  */
 
-const VERSION = '7';
+const VERSION = '8';
 const CACHE = `daybook-v${VERSION}`;
 const NAV_TIMEOUT_MS = 4000;
 
@@ -60,6 +60,7 @@ const SHELL = [
   'js/core/icons.js',
   'js/core/metrics.js',
   'js/core/budget.js',
+  'js/core/push.js',
   'js/core/images.js',
   'js/core/backup.js',
   'js/core/sync.js',
@@ -129,6 +130,52 @@ self.addEventListener('message', (event) => {
     reply(event, { type: 'VERSION', version: VERSION, cache: CACHE });
   }
 });
+
+// ------------------------------------------------------------------------------------------------ push
+// Budget reminders from supabase/functions/budget-push: { title, body, tag, url }.
+
+self.addEventListener('push', (event) => {
+  let msg = {};
+  try {
+    msg = event.data ? event.data.json() : {};
+  } catch (_) {
+    msg = { body: event.data ? event.data.text() : '' };
+  }
+  const title = String(msg.title || 'Daybook').slice(0, 120);
+  event.waitUntil(self.registration.showNotification(title, {
+    body: String(msg.body || '').slice(0, 400),
+    tag: msg.tag ? String(msg.tag).slice(0, 64) : 'daybook-budget',
+    renotify: true, // a newer reminder replacing an older one still buzzes
+    icon: new URL('assets/icons/icon-192.png', BASE).href,
+    badge: new URL('assets/icons/favicon-32.png', BASE).href,
+    data: { url: safeUrl(msg.url) },
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = safeUrl(event.notification.data && event.notification.data.url);
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if (w.url.startsWith(BASE.href)) {
+        try { await w.focus(); } catch (_) { /* focus can fail without a user gesture: still navigate */ }
+        try { return await w.navigate(url); } catch (_) { return w.postMessage({ type: 'NAVIGATE', url }); }
+      }
+    }
+    return self.clients.openWindow(url);
+  })());
+});
+
+/** Only our own pages may be opened from a notification. */
+function safeUrl(u) {
+  try {
+    const url = new URL(u || './#/today', BASE);
+    return url.href.startsWith(BASE.href) ? url.href : new URL('./#/today', BASE).href;
+  } catch (_) {
+    return new URL('./#/today', BASE).href;
+  }
+}
 
 async function precache() {
   const cache = await caches.open(CACHE);

@@ -1,9 +1,12 @@
 // Budget limits and reminders.
-// - Three limits live in settings.targets: dailySpend, weeklySpend and monthlyBudget (0 = off).
+// - Limits live in settings.targets (0 = off): dailySpend, weeklySpend and monthlySpend count everyday
+//   spending — what's left to spend after fixed costs, subscriptions and savings. monthlyBudget is the monthly
+//   total, fixed costs included (the Expenses "Spent this month" tile).
 // - An expense category can be marked kind:'fixed' (rent, bills, subscriptions, a commute pass…). Fixed costs
-//   count toward the monthly budget only. The daily and weekly limits count everyday spending (every other
-//   category), so a bill paid today never "breaks" today's limit.
+//   count toward the monthly total only, so a bill paid today never "breaks" today's limit.
+// - monthlySpend falls back to the sum of the everyday category budgets when it isn't set.
 // - budgetStatus(date) → how the day, week and month that contain `date` stand against those limits.
+// - supabase/functions/budget-push/index.ts repeats this arithmetic for phone notifications: keep them in step.
 // - budgetNote(status) → the one-line reminder shown after saving an expense.
 // - parseBudgetTable(text) reads a budget pasted from a spreadsheet (tab- or comma-separated, with or
 //   without a header row); planBudget() turns it into expense categories + the three limits.
@@ -24,15 +27,16 @@ const round2 = (v) => Math.round(v * 100) / 100;
 
 // ------------------------------------------------------------------------------------------ limits
 
-/** → { day, week, month } limits (0 = not set). */
+/** → { day, week, month, total } limits (0 = not set). day/week/month count everyday spending. */
 export function budgetLimits(s = getSettings()) {
   const t = (s && s.targets) || {};
-  return { day: pos(t.dailySpend), week: pos(t.weeklySpend), month: pos(t.monthlyBudget) };
+  const month = pos(t.monthlySpend) || categoryTotals(s && s.expenseCategories).everyday;
+  return { day: pos(t.dailySpend), week: pos(t.weeklySpend), month, total: pos(t.monthlyBudget) };
 }
 
 export function hasBudget(s = getSettings()) {
   const l = budgetLimits(s);
-  return l.day > 0 || l.week > 0 || l.month > 0;
+  return l.day > 0 || l.week > 0 || l.month > 0 || l.total > 0;
 }
 
 /** Reminders show when a limit is set and the user hasn't turned them off. */
@@ -64,14 +68,16 @@ export function worseLevel(a, b) {
  * Where the day, week and month containing `date` stand.
  * → null when no limit is set, else
  *   { date, hasFixed, level, worst,
- *     day:   { key:'day',   limit, spent, left, frac, level, daysLeft, fixed },      // everyday spending only
- *     week:  { key:'week',  limit, spent, left, frac, level, daysLeft, from, to },   // everyday spending only
- *     month: { key:'month', limit, spent, left, frac, level, daysLeft, from, to, everyday, fixed } } // everything
+ *     day:   { key:'day',   limit, spent, left, frac, level, daysLeft, fixed },             // everyday spending
+ *     week:  { key:'week',  limit, spent, left, frac, level, daysLeft, from, to },          // everyday spending
+ *     month: { key:'month', limit, spent, left, frac, level, daysLeft, from, to },          // everyday spending
+ *     total: { key:'total', limit, spent, left, frac, level, daysLeft, from, to, everyday, fixed }, // everything
+ *     fixed: { planned, paid }, savings }
  * `rows` may be passed to skip the database read (must cover the week and month around `date`).
  */
 export async function budgetStatus(date = todayKey(), { settings = getSettings(), rows } = {}) {
   const lim = budgetLimits(settings);
-  if (!(lim.day || lim.week || lim.month)) return null;
+  if (!(lim.day || lim.week || lim.month || lim.total)) return null;
   const ws = startOfWeek(date, settings && settings.weekStart);
   const we = addDays(ws, 6);
   const ms = startOfMonth(date);
@@ -108,16 +114,30 @@ export async function budgetStatus(date = todayKey(), { settings = getSettings()
   });
   const day = period('day', lim.day, dayE, date, { fixed: round2(dayF) });
   const week = period('week', lim.week, weekE, we, { from: ws, to: we });
-  const month = period('month', lim.month, monthE + monthF, me, { from: ms, to: me, everyday: round2(monthE), fixed: round2(monthF) });
+  const month = period('month', lim.month, monthE, me, { from: ms, to: me });
+  const total = period('total', lim.total, monthE + monthF, me, { from: ms, to: me, everyday: round2(monthE), fixed: round2(monthF) });
   let worst = null;
-  for (const p of [day, week, month]) if (p.level !== 'none' && (!worst || RANK[p.level] > RANK[worst.level])) worst = p;
-  return { date, day, week, month, worst, level: worst ? worst.level : 'none', hasFixed: fixedIds.size > 0 };
+  for (const p of warnPeriods({ day, week, month, total })) if (p.level !== 'none' && (!worst || RANK[p.level] > RANK[worst.level])) worst = p;
+  const fixedPlan = categoryTotals(settings && settings.expenseCategories).fixed;
+  return {
+    date, day, week, month, total, worst, level: worst ? worst.level : 'none', hasFixed: fixedIds.size > 0,
+    fixed: { planned: fixedPlan, paid: round2(monthF), from: ms, to: me },
+    savings: pos(settings && settings.budget && settings.budget.savings),
+  };
+}
+
+/**
+ * The periods that may warn. The monthly total (fixed costs included) only warns when there's no everyday monthly
+ * limit: fixed costs paid early in the month would make it look nearly used up long before it is.
+ */
+export function warnPeriods(st) {
+  return st.month.limit > 0 ? [st.day, st.week, st.month] : [st.day, st.week, st.month, st.total];
 }
 
 // ------------------------------------------------------------------------------------------ words
 
-const WHEN = { day: 'today', week: 'this week', month: 'this month' };
-const LIMIT_NAME = { day: 'today’s limit', week: 'this week’s limit', month: 'this month’s budget' };
+const WHEN = { day: 'today', week: 'this week', month: 'this month', total: 'in this month’s total budget' };
+const LIMIT_NAME = { day: 'today’s limit', week: 'this week’s limit', month: 'this month’s limit', total: 'this month’s total budget' };
 const money = (v) => fmtMoney(Math.abs(v), { decimals: 0 });
 
 /** Is period p still running on `today`? (Only those get reminders.) */
@@ -133,19 +153,33 @@ function isLive(st, p, today) {
  */
 export function budgetNote(st, { fixed = false, today = todayKey() } = {}) {
   if (!st) return null;
-  const periods = (fixed ? [st.month] : [st.day, st.week, st.month]).filter((p) => isLive(st, p, today));
+  if (fixed) {
+    // A fixed cost never touches the everyday limits: say how the fixed costs and the monthly total stand.
+    const t = st.total;
+    const live = isLive(st, t, today) || isLive(st, { ...st.fixed, key: 'fixed', limit: 1 }, today);
+    if (!live) return null;
+    if (!(st.month.limit > 0) && t.limit > 0 && (t.level === 'over' || t.level === 'near')) return levelText(t, '');
+    if (st.fixed.planned > 0) return { level: 'ok', text: `Fixed costs: ${money(st.fixed.paid)} of ${money(st.fixed.planned)} paid this month.` };
+    return t.limit > 0 ? { level: 'ok', text: `${money(t.left)} left ${WHEN.total}.` } : null;
+  }
+  const periods = warnPeriods(st).filter((p) => isLive(st, p, today));
   if (!periods.length) return null;
   let worst = periods[0];
   for (const p of periods) if (RANK[p.level] > RANK[worst.level]) worst = p;
-  const week = periods.find((p) => p.key === 'week');
-  const weekHint = worst.key === 'day' && week && week.level !== 'over' ? ` ${money(week.left)} left this week.` : '';
-  if (worst.level === 'over') return { level: 'over', text: `${money(worst.left)} over ${LIMIT_NAME[worst.key]}.${weekHint}` };
-  if (worst.level === 'near') {
-    const text = worst.left <= 0.005 ? `That’s all of ${LIMIT_NAME[worst.key]}.` : `Only ${money(worst.left)} left ${WHEN[worst.key]}.`;
-    return { level: 'near', text: text + weekHint };
-  }
-  const parts = periods.slice(0, 2).map((p, i) => (i === 0 ? `${money(p.left)} left ${WHEN[p.key]}` : `${money(p.left)} ${WHEN[p.key]}`));
+  // After a day warning, say what's still left this month (or this week) so one bad day doesn't feel final.
+  const notOver = (k) => periods.find((p) => p.key === k && p.level !== 'over');
+  const after = worst.key === 'day' ? notOver('month') || notOver('week') : null;
+  const hint = after ? ` ${money(after.left)} left ${WHEN[after.key]}.` : '';
+  if (worst.level === 'over' || worst.level === 'near') return levelText(worst, hint);
+  const pick = ['day', 'month', 'week', 'total'].map((k) => periods.find((p) => p.key === k)).filter(Boolean).slice(0, 2);
+  const parts = pick.map((p, i) => (i === 0 ? `${money(p.left)} left ${WHEN[p.key]}` : `${money(p.left)} ${WHEN[p.key]}`));
   return { level: 'ok', text: `${parts.join(' · ')}.` };
+}
+
+function levelText(p, hint) {
+  if (p.level === 'over') return { level: 'over', text: `${money(p.left)} over ${LIMIT_NAME[p.key]}.${hint}` };
+  const text = p.left <= 0.005 ? `That’s all of ${LIMIT_NAME[p.key]}.` : `Only ${money(p.left)} left ${WHEN[p.key]}.`;
+  return { level: 'near', text: text + hint };
 }
 
 /** Headline for a status card: → { level, text }. */
@@ -154,7 +188,7 @@ export function budgetHeadline(st, { today = todayKey() } = {}) {
   const isToday = st.date === today;
   const w = st.worst;
   if (!w) return null;
-  const name = isToday ? LIMIT_NAME[w.key] : { day: 'that day’s limit', week: 'that week’s limit', month: 'that month’s budget' }[w.key];
+  const name = isToday ? LIMIT_NAME[w.key] : { day: 'that day’s limit', week: 'that week’s limit', month: 'that month’s limit', total: 'that month’s total budget' }[w.key];
   if (w.level === 'over') return { level: 'over', text: `${money(w.left)} over ${name}` };
   if (w.level === 'near') {
     if (w.left <= 0.005) return { level: 'near', text: `You’ve used all of ${name}` };
@@ -303,11 +337,12 @@ function slug(name, taken) {
   return `${base}-${Date.now().toString(36)}`;
 }
 
-/** Limits from monthly totals: daily/weekly from everyday spending, monthly = fixed + everyday. */
+/** Limits from monthly totals: day / week / month from everyday spending, the monthly total = fixed + everyday. */
 export function limitsFromTotals({ fixed = 0, everyday = 0 } = {}) {
   return {
     dailySpend: everyday > 0 ? Math.round((everyday * 12) / 365) : 0,
     weeklySpend: everyday > 0 ? Math.round((everyday * 12) / 52) : 0,
+    monthlySpend: everyday > 0 ? Math.round(everyday) : 0,
     monthlyBudget: fixed + everyday > 0 ? Math.round(fixed + everyday) : 0,
   };
 }

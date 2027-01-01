@@ -29,7 +29,7 @@ There's no account, no subscription, no ads and no tracking. Your journal lives 
 | **Food** | Breakfast, lunch, dinner and snacks with calories, protein, carbs, fat and sugar, a photo and a "how healthy" tag. Calorie and protein rings, water in glasses and litres, one-tap re-logging of your frequent foods, and 7- or 30-day trends. |
 | **Learning** | Capture what you learned with a one-line takeaway, source, category and tags. Built-in spaced repetition (Again / Hard / Good) helps it stick, and the library shows your categories, top tags and an activity heatmap. |
 | **Training** | Workouts with sets × reps × weight, duration, intensity and distance. Personal records and estimated 1-rep max, exercise progress charts, steps and body weight, a weekly-minutes goal, and "repeat a past workout". |
-| **Expenses** | Expenses and income by category and payment method, daily / weekly / monthly budget limits with reminders (fixed costs like rent count toward the month only), budgets per category, a budget import that reads rows pasted from a spreadsheet, a daily spend chart, search, and CSV export. |
+| **Expenses** | Expenses and income by category and payment method, daily / weekly / monthly budget limits with reminders and phone notifications (fixed costs like rent and subscriptions aren't counted in what's left to spend; Today shows what's left today and this month), budgets per category, a budget import that reads rows pasted from a spreadsheet, a daily spend chart, search, and CSV export. |
 | **Trades** | A complete trade journal: entry and exit, stop and target, fees, automatic P&L, R-multiple and return, setups, timeframes, emotions, mistakes and screenshots. **Analytics** covers the equity curve, win rate, profit factor, expectancy, drawdown, P&L by setup, symbol, weekday and hour, what your mistakes cost you, and plain-language insights. There's also a **P&L calendar** and a **daily plan** for pre-market bias, watchlist, rules checklist and max loss, then a post-market review and grade. |
 | **Goals** | Goals that check themselves from your logs ("8 glasses of water", "100 g protein", "spend ≤ ₹1,000") or simple daily checkboxes, with streaks and a 30-day hit rate. |
 | **Calendar** | Month and year heatmaps of your day score, mood, spending, trading P&L or training. |
@@ -146,8 +146,20 @@ app or use it offline, so use one of the hosting options for everyday use.
    The meal editor then fills calories, protein, carbs, fat, sugar and the healthy rating from the meal name, the
    portion and the photo. On the free tier, Google may use what's sent (meal text and photos) to improve
    its products. Turn auto-fill off in Settings → Account & sync.
-5. Test locally without Supabase: `python tools/sync_test.py` (two simulated devices against
-   `tools/mock_supabase.py`).
+5. **Phone notifications for the budget** (optional, free):
+   1. Generate a VAPID key pair (the public half goes in `js/core/sync-config.js` and in
+      `supabase/functions/budget-push/index.ts`) and a long random CRON_SECRET. Keep both private values in
+      `supabase/local/` (never committed).
+   2. In Supabase, open **Edge Functions → Secrets** and add VAPID_PRIVATE_KEY and CRON_SECRET.
+   3. Deploy a new function named budget-push with supabase/functions/budget-push/index.ts, then switch
+      **JWT verification** off.
+   4. In **SQL Editor**, run `supabase/push.sql` with `<CRON_SECRET>` replaced by your secret. It creates the
+      tables and a job that calls the function every 15 minutes.
+   5. On each phone: Settings → Budget → Phone notifications → turn on, then Send a test notification. On iPhone
+      and iPad, add Daybook to the Home Screen first and open it from there (iOS 16.4 or later).
+6. Test locally without Supabase: `python tools/sync_test.py` (two simulated devices against
+   `tools/mock_supabase.py`) and `python tools/push_test.py` (the notification function against a fake
+   Supabase and push service).
 ## Keyboard shortcuts
 
 | Key | Action |

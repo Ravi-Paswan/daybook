@@ -20,9 +20,10 @@ import { on } from '../core/bus.js';
 import { getSettings, updateSettings, DEFAULT_SETTINGS } from '../core/settings.js';
 import { downloadBackup, shareBackup, importBackup, exportCSV, clearAllData, backupCounts, BACKUP_SCHEMA } from '../core/backup.js';
 import { CURRENCIES, currencySymbol, fmtMoney, fmtNumber, fmtTradeMoney, plural } from '../core/format.js';
-import { fmtDate, toKey } from '../core/dates.js';
+import { fmtDate, toKey, fmtTime } from '../core/dates.js';
 import { navigate } from '../core/router.js';
 import * as sync from '../core/sync.js';
+import * as push from '../core/push.js';
 import {
   h, mount, clear, icon, button, iconChip, badge, toast, openSheet, confirmDialog, promptDialog, field, input,
   select, segmented, stepper, moneyInput, pageHeader, card, debounce, spinner, colorVar, kv, toggle, textarea,
@@ -358,25 +359,26 @@ async function render(root, ctx) {
     };
     const weekFrom = Number(s.weekStart) === 0 ? 'Sunday to Saturday' : 'Monday to Sunday';
     const grid = h('div.form-grid.settings-budget-limits');
+    const cats = s.expenseCategories || [];
+    const tot = categoryTotals(cats);
+    const m = (v) => fmtMoney(v, { decimals: 0 });
     for (const [key, label, hint] of [
-      ['dailySpend', 'Daily limit', 'Everyday spending. Fixed costs aren’t counted.'],
-      ['weeklySpend', 'Weekly limit', `Everyday spending, ${weekFrom}.`],
-      ['monthlyBudget', 'Monthly budget', 'Everything you spend, fixed costs included.'],
+      ['dailySpend', 'Daily limit', 'Everyday spending. Fixed costs aren’t counted. Leave empty for none.'],
+      ['weeklySpend', 'Weekly limit', `Everyday spending, ${weekFrom}. Leave empty for none.`],
+      ['monthlySpend', 'Monthly limit (everyday)', `What’s left for everyday spending after fixed costs, subscriptions and savings. Shown on Today. ${tot.everyday > 0 ? `Empty: your everyday category budgets (${m(tot.everyday)}).` : 'Leave empty for none.'}`],
+      ['monthlyBudget', 'Monthly total budget', 'Everything you spend, fixed costs included. Used on Expenses. Leave empty for none.'],
     ]) {
       const mi = moneyInput(t[key] || null, (v) => queue(key, v && v > 0 ? v : 0), { 'data-fk': `b-${key}`, 'aria-label': label });
-      grid.append(field(label, mi, { hint: `${hint} Leave empty for none.` }));
+      grid.append(field(label, mi, { hint }));
     }
 
     const remind = toggle(bud.reminders !== false, (v) => save(b, { budget: { reminders: v } }), {
       label: 'Budget reminders',
-      hint: 'A note after each expense with what’s left, and a Budget card on Today that turns amber near a limit and red when you’re over.',
+      hint: 'A note after each expense with what’s left, and a “Left to spend” card at the top of Today that turns amber near a limit and red when you’re over.',
     });
     remind.input.dataset.fk = 'b-reminders';
 
-    const cats = s.expenseCategories || [];
-    const tot = categoryTotals(cats);
     const fixedCats = cats.filter((c) => c && c.kind === 'fixed');
-    const m = (v) => fmtMoney(v, { decimals: 0 });
     const plan = [];
     plan.push(fixedCats.length
       ? ['Fixed costs', `${m(tot.fixed)} a month · ${fixedCats.map((c) => c.name).join(', ')}`]
@@ -385,7 +387,7 @@ async function render(root, ctx) {
     if (Number(bud.savings) > 0) plan.push(['Savings goal', `${m(bud.savings)} a month (not counted as spending)`]);
     const suggested = limitsFromTotals(tot);
     const differs = tot.fixed + tot.everyday > 0
-      && (suggested.dailySpend !== (t.dailySpend || 0) || suggested.weeklySpend !== (t.weeklySpend || 0) || suggested.monthlyBudget !== (t.monthlyBudget || 0));
+      && ['dailySpend', 'weeklySpend', 'monthlySpend', 'monthlyBudget'].some((k) => suggested[k] !== (t[k] || 0));
     const recalc = differs
       ? button({
           label: 'Set limits from category budgets', icon: 'refresh', variant: 'secondary', size: 'sm', 'data-fk': 'b-recalc',
@@ -399,8 +401,9 @@ async function render(root, ctx) {
       h('div.settings-sub',
         h('h3.settings-sub-title', 'Your plan'),
         kv(plan, { class: 'settings-budget-plan' }),
-        differs ? h('p.settings-sub-hint', `Category budgets suggest ${m(suggested.dailySpend)} a day, ${m(suggested.weeklySpend)} a week and ${m(suggested.monthlyBudget)} a month.`) : null,
+        differs ? h('p.settings-sub-hint', `Category budgets suggest ${m(suggested.dailySpend)} a day, ${m(suggested.weeklySpend)} a week and ${m(suggested.monthlySpend)} a month for everyday spending (${m(suggested.monthlyBudget)} in total).`) : null,
       ),
+      drawPushSettings(b),
       h('div.settings-sub',
         h('h3.settings-sub-title', 'Import from a spreadsheet'),
         h('p.settings-sub-hint', bud.importedAt
@@ -410,6 +413,85 @@ async function render(root, ctx) {
           button({ label: 'Import budget…', icon: 'upload', variant: bud.importedAt ? 'secondary' : 'primary', 'data-fk': 'b-import', onClick: () => openBudgetImport() }),
           recalc),
       ),
+    );
+  }
+
+  /** Phone notifications for the budget (js/core/push.js → supabase/functions/budget-push). */
+  function drawPushSettings(b) {
+    const bud = S().budget || {};
+    const pp = { ...DEFAULT_SETTINGS.budget.push, ...(bud.push || {}) };
+    const sup = push.pushSupport();
+    const savePush = (patch) => save(b, { budget: { push: patch } });
+    const hint = h('p.settings-sub-hint.settings-push-status', { 'aria-live': 'polite' });
+    const testBtn = button({
+      label: 'Send a test notification', icon: 'bell', variant: 'secondary', size: 'sm', 'data-fk': 'b-push-test', disabled: true,
+      onClick: async () => {
+        testBtn.disabled = true;
+        try {
+          await push.sendTestPush();
+          toast('Test sent. It should arrive in a few seconds.', { type: 'success' });
+        } catch (err) {
+          toast((err && err.message) || 'Couldn’t send a test notification.', { type: 'error' });
+        } finally {
+          testBtn.disabled = !onT.getValue();
+        }
+      },
+    });
+    const onT = toggle(false, async (v) => {
+      onT.input.disabled = true;
+      try {
+        if (v) {
+          await push.enablePush();
+          const tz = push.timeZone();
+          if (tz && tz !== pp.tz) await savePush({ tz });
+          toast('Notifications are on for this device.', { type: 'success' });
+        } else {
+          await push.disablePush();
+          toast('Notifications are off for this device.');
+        }
+      } catch (err) {
+        onT.setChecked(!v);
+        toast((err && err.message) || 'Couldn’t change notifications.', { type: 'error' });
+      } finally {
+        onT.input.disabled = !push.pushSupport().ok;
+        testBtn.disabled = !onT.getValue();
+      }
+    }, {
+      label: 'Notifications on this device',
+      hint: 'Sent even when Daybook is closed. Turn them on for each phone or tablet you want them on.',
+    });
+    onT.input.dataset.fk = 'b-push';
+    onT.input.disabled = !sup.ok;
+    if (!sup.ok) mount(hint, push.reasonText(sup.reason));
+    push.getSubscription().then((sub) => {
+      if (!sub) return;
+      onT.setChecked(true);
+      testBtn.disabled = !sup.ok;
+    });
+
+    const timeOptions = (list, cur) => {
+      const all = [...new Set([...list, ...(cur ? [cur] : [])])].sort();
+      return [{ value: '', label: 'Off' }, ...all.map((v) => ({ value: v, label: fmtTime(v) }))];
+    };
+    const hours = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `${String(from + i).padStart(2, '0')}:00`);
+    const morning = select(timeOptions(hours(6, 12), pp.morning), pp.morning || '', (v) => savePush({ morning: v || null }), { 'data-fk': 'b-push-morning', 'aria-label': 'Morning note' });
+    const evening = select(timeOptions(hours(17, 23), pp.evening), pp.evening || '', (v) => savePush({ evening: v || null }), { 'data-fk': 'b-push-evening', 'aria-label': 'Evening check' });
+    const alerts = toggle(pp.alerts !== false, (v) => savePush({ alerts: v }), {
+      label: 'Alert me near a limit',
+      hint: 'When a daily, weekly or monthly limit is 80% used, and again when you go over. Never between 11 pm and 7 am.',
+    });
+    alerts.input.dataset.fk = 'b-push-alerts';
+
+    return h('div.settings-sub.settings-budget-push',
+      h('h3.settings-sub-title', 'Phone notifications'),
+      h('p.settings-sub-hint', 'A morning note with what you can spend today and this month, an evening check, and alerts near a limit.'),
+      onT,
+      hint,
+      h('div.form-grid.settings-push-times',
+        field('Morning note', morning, { hint: 'What’s left today and this month.' }),
+        field('Evening check', evening, { hint: 'How today went.' })),
+      alerts,
+      h('div.settings-actions', testBtn),
     );
   }
 
@@ -451,9 +533,10 @@ async function render(root, ctx) {
       mount(previewEl,
         h('h3.settings-sub-title', 'What changes'),
         kv([
-          ['Monthly budget', `${m(targets.monthlyBudget)} (fixed ${m(totals.fixed)} + everyday ${m(totals.everyday)})`],
+          ['Monthly limit (everyday)', targets.monthlySpend ? `${m(targets.monthlySpend)}, what’s left after fixed costs and savings` : 'None (no everyday budget)'],
           ['Daily limit', targets.dailySpend ? m(targets.dailySpend) : 'None (no everyday budget)'],
           ['Weekly limit', targets.weeklySpend ? m(targets.weeklySpend) : 'None'],
+          ['Monthly total budget', `${m(targets.monthlyBudget)} (fixed ${m(totals.fixed)} + everyday ${m(totals.everyday)})`],
           totals.savings > 0 ? ['Savings goal', `${m(totals.savings)} a month, not counted as spending`] : null,
         ], { class: 'settings-budget-plan' }),
         h('ul.settings-budget-rows', { 'aria-label': 'Categories after the import' }, rows.map((c) => h('li',
@@ -498,7 +581,7 @@ async function render(root, ctx) {
             if (!ok) return false;
             await syncSpendGoal(plan.targets.dailySpend);
             const n = plan.changes.added.length + plan.changes.updated.length;
-            toast(`Budget set · ${plural(n, 'category', 'categories')} · ${m(plan.targets.monthlyBudget)} a month`, { type: 'success' });
+            toast(`Budget set · ${plural(n, 'category', 'categories')} · ${m(plan.targets.monthlySpend || plan.targets.monthlyBudget)} a month to spend`, { type: 'success' });
             return true;
           },
         },

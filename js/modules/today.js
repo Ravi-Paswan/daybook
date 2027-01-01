@@ -18,17 +18,20 @@
 //   date); otherwise the oldest learning due for review. Hidden when there is neither.
 // - Backup banner: lastBackupAt older than backupReminderDays (0 = off), or never backed up with ≥ 20 records.
 //   "Not now" hides it for the rest of the day (sessionStorage).
-// - Budget card (when a spending limit is set and reminders are on): the day, week and month of the shown date
-//   against their limits. When a limit is nearly used up or over on today, a banner says so at the top;
-//   "Not now" hides it until the situation gets worse (another level or another limit).
+// - "Left to spend" card, first on the page (when a spending limit is set and reminders are on): how much of the
+//   everyday limits is left on the shown day and its month — fixed costs, subscriptions and savings are not
+//   counted, and the card says so (fixed costs paid of planned · savings goal). A week line when a weekly limit
+//   is set. When no budget is set, a small card offers to set one up ("Not now" → settings.budget.hidePrompt).
+//   When a limit is nearly used up or over on today, a banner says so at the top; "Not now" hides it until the
+//   situation gets worse (another level or another limit).
 // - If the app stays open past midnight on "today", the page follows to the new day when it becomes visible.
 
 import { db } from '../core/db.js';
 import { on, setWorkingDate } from '../core/bus.js';
-import { getSettings, learningCategory } from '../core/settings.js';
+import { getSettings, updateSettings, learningCategory } from '../core/settings.js';
 import { todayKey, addDays, diffDays, fmtDate, relativeDay, greeting, isValidKey, fmtTime, toKey, fmtMonth } from '../core/dates.js';
 import { fmtNumber, fmtMoney, plural } from '../core/format.js';
-import { budgetStatus, budgetHeadline, budgetNote, remindersOn } from '../core/budget.js';
+import { budgetStatus, budgetHeadline, budgetNote, remindersOn, hasBudget } from '../core/budget.js';
 import { METRICS, getGoalsForDay, getDayScores, getLoggingStreak, formatMetricValue } from '../core/metrics.js';
 import {
   h, mount, icon, iconChip, button, card, dateNav, progressRing, progressBar, moodPicker, ratingInput, stepper,
@@ -190,7 +193,7 @@ async function render(root, ctx) {
   const resurfaceBox = h('div.today-resurface-slot');
 
   const grid = h('div.today-grid');
-  const page = h('div.page.today-page', header, banner, budgetBanner, grid);
+  const page = h('div.page.today-page', header, banner, budgetBanner, budgetBox, grid);
   mount(root, page);
 
   // Move blocks between one column (phone order) and two columns.
@@ -199,9 +202,9 @@ async function render(root, ctx) {
     const wide = !!(mq && mq.matches);
     grid.classList.toggle('is-wide', wide);
     if (wide) {
-      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox), h('div.today-col.today-side', quickBox, waterBox, budgetBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col.today-main', hero, goalsBox, cardsBox), h('div.today-col.today-side', quickBox, waterBox, reflectBox, resurfaceBox));
     } else {
-      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), budgetBox, cardsBox, reflectBox, resurfaceBox));
+      mount(grid, h('div.today-col', hero, goalsBox, h('div.today-pair', quickBox, waterBox), cardsBox, reflectBox, resurfaceBox));
     }
   }
   place();
@@ -959,21 +962,55 @@ async function render(root, ctx) {
   const levelColor = (level) => (level === 'over' ? '--loss' : level === 'near' ? '--warning' : '--expenses');
   const money = (v) => fmtMoney(Math.abs(v), { decimals: 0 });
 
-  function budgetRow(p, label, live) {
-    const perDay = live && p.key === 'week' && p.left > 0 && p.daysLeft > 1 ? ` · about ${money(p.left / p.daysLeft)} a day` : '';
+  // One big "left" figure: today, or this month (everyday spending only).
+  function leftFigure(p, label, live) {
+    const over = p.left < 0;
+    const name = p.key === 'day' ? 'daily limit' : p.key === 'total' ? 'monthly budget' : 'monthly limit';
+    let sub = over ? `${name} ${money(p.limit)}` : `left of ${money(p.limit)}`;
+    if (!over && live && p.key !== 'day' && p.left > 0 && p.daysLeft > 1) sub += ` · about ${money(p.left / p.daysLeft)} a day`;
     return h(
-      'div.today-budget-row',
+      'div.today-left-fig',
       { class: `is-${p.level}`, dataset: { period: p.key } },
-      h('div.today-budget-top', h('span.today-budget-label', label), h('span.today-budget-nums', `${money(p.spent)} of ${money(p.limit)}`)),
-      progressBar(p.limit > 0 ? p.spent / p.limit : 0, { accent: levelColor(p.level), over: p.level === 'over', height: 6, label: `${label}: ${money(p.spent)} of ${money(p.limit)}` }),
-      h('div.today-budget-left', (p.left >= 0 ? `${money(p.left)} left` : `${money(p.left)} over`) + perDay)
+      h('div.today-left-label', label),
+      h('div.today-left-amount', over ? `${money(p.left)} over` : money(p.left)),
+      h('div.today-left-sub', sub),
+      progressBar(p.limit > 0 ? p.spent / p.limit : 0, { accent: levelColor(p.level), over: p.level === 'over', height: 6, label: `${label}: ${money(p.spent)} spent of ${money(p.limit)}` })
+    );
+  }
+
+  function budgetPrompt() {
+    const s = getSettings();
+    if (hasBudget(s) || (s.budget && s.budget.hidePrompt) || date !== todayKey()) return mount(budgetBox);
+    remount(
+      budgetBox,
+      card({
+        title: 'Set a spending budget',
+        subtitle: 'See what you can still spend today and this month, after fixed costs and savings.',
+        icon: 'wallet',
+        accent: '--expenses',
+        class: 'today-budget-setup',
+        children: h(
+          'div.today-budget-setup-actions',
+          button({ label: 'Set up budget', icon: 'wallet', size: 'sm', variant: 'primary', onClick: () => ctx.navigate('/settings/budget'), 'data-fk': 'budget-setup' }),
+          button({
+            label: 'Not now',
+            size: 'sm',
+            variant: 'ghost',
+            'data-fk': 'budget-setup-hide',
+            onClick: () => {
+              mount(budgetBox);
+              updateSettings({ budget: { hidePrompt: true } }).catch((err) => console.warn('[today] could not hide the budget prompt', err));
+            },
+          })
+        ),
+      })
     );
   }
 
   async function drawBudget() {
     const my = seq;
     if (!remindersOn(getSettings())) {
-      mount(budgetBox);
+      budgetPrompt();
       mount(budgetBanner);
       return;
     }
@@ -994,23 +1031,42 @@ async function render(root, ctx) {
     const isToday = date === t;
     const weekLive = st.week.from <= t && t <= st.week.to;
     const monthLive = st.month.from <= t && t <= st.month.to;
-    const rows = [
-      st.day.limit > 0 ? budgetRow(st.day, isToday ? 'Today' : relativeDay(date), isToday) : null,
-      st.week.limit > 0 ? budgetRow(st.week, weekLive ? 'This week' : `Week of ${fmtDate(st.week.from, 'short')}`, weekLive) : null,
-      st.month.limit > 0 ? budgetRow(st.month, monthLive ? 'This month' : fmtMonth(st.month.from.slice(0, 7)), monthLive) : null,
-    ];
+    const monthName = monthLive ? 'This month' : fmtMonth(st.month.from.slice(0, 7));
+    // The month figure is everyday spending; only when no everyday monthly limit exists, fall back to the total.
+    const monthP = st.month.limit > 0 ? st.month : st.total.limit > 0 ? st.total : null;
+    const figs = [
+      st.day.limit > 0 ? leftFigure(st.day, isToday ? 'Today' : relativeDay(date), isToday) : null,
+      monthP ? leftFigure(monthP, monthP.key === 'total' ? `${monthName} (all spending)` : monthName, monthLive) : null,
+    ].filter(Boolean);
+    const w = st.week;
+    const weekLine = w.limit > 0
+      ? h(
+          'p.today-budget-week',
+          { class: `is-${w.level}`, dataset: { period: 'week' } },
+          h('strong', weekLive ? 'This week: ' : `Week of ${fmtDate(w.from, 'short')}: `),
+          w.left >= 0 ? `${money(w.left)} left of ${money(w.limit)}` : `${money(w.left)} over the ${money(w.limit)} limit`,
+          weekLive && w.left > 0 && w.daysLeft > 1 ? ` · about ${money(w.left / w.daysLeft)} a day` : ''
+        )
+      : null;
+    // What the figures leave out, so "left" is never mistaken for money that's already promised.
+    const out = [];
+    if (monthP && monthP.key !== 'total' && (st.fixed.planned > 0 || st.fixed.paid > 0)) {
+      out.push(st.fixed.planned > 0 ? `fixed costs & subscriptions (${money(st.fixed.paid)} of ${money(st.fixed.planned)} paid)` : `fixed costs & subscriptions (${money(st.fixed.paid)} paid)`);
+    }
+    if (st.savings > 0) out.push(`savings ${money(st.savings)}`);
     remount(
       budgetBox,
       card({
-        title: 'Budget',
+        title: 'Left to spend',
         subtitle: head.text,
         icon: 'wallet',
         accent: levelColor(head.level),
         class: ['today-budget', `is-${head.level}`],
         actions: [button({ label: 'Open Expenses', icon: 'chevron-right', iconOnly: true, variant: 'ghost', size: 'sm', onClick: () => ctx.navigate('/expenses'), 'data-fk': 'budget-open' })],
         children: [
-          h('div.today-budget-rows', rows),
-          st.hasFixed && (st.day.limit > 0 || st.week.limit > 0) ? h('p.today-budget-note', 'Daily and weekly limits leave out fixed costs.') : null,
+          h('div.today-left', { dataset: { count: String(figs.length) } }, figs),
+          weekLine,
+          out.length ? h('p.today-budget-note', `Not counted: ${out.join(' · ')}.`) : null,
         ],
       })
     );

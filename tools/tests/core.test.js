@@ -955,7 +955,7 @@ test('planBudget: updates same-named categories, adds the rest, tidies unused on
   eq(plan.changes.removed.length, 9);
   eq(plan.changes.kept.map((c) => c.id), ['food', 'transport']);
   eq(plan.totals, { fixed: 9000, everyday: 3650, savings: 20000 });
-  eq(plan.targets, { dailySpend: 120, weeklySpend: 842, monthlyBudget: 12650 });
+  eq(plan.targets, { dailySpend: 120, weeklySpend: 842, monthlySpend: 3650, monthlyBudget: 12650 });
   eq(plan.savings, 20000);
   eq(new Set(plan.categories.map((c) => c.color)).size, plan.categories.length, 'distinct colours');
   const keep = BU.planBudget(BU.parseBudgetTable(SHEET), { categories: DEFAULT_SETTINGS.expenseCategories, tidy: false });
@@ -965,7 +965,7 @@ test('planBudget: updates same-named categories, adds the rest, tidies unused on
 
 test('levelOf and the limits from totals', () => {
   eq([BU.levelOf(0, 0), BU.levelOf(79, 100), BU.levelOf(80, 100), BU.levelOf(100, 100), BU.levelOf(100.5, 100)], ['none', 'ok', 'near', 'near', 'over']);
-  eq(BU.limitsFromTotals({ fixed: 0, everyday: 0 }), { dailySpend: 0, weeklySpend: 0, monthlyBudget: 0 });
+  eq(BU.limitsFromTotals({ fixed: 0, everyday: 0 }), { dailySpend: 0, weeklySpend: 0, monthlySpend: 0, monthlyBudget: 0 });
   eq(BU.categoryTotals([{ kind: 'fixed', budget: 500 }, { budget: 200 }, { budget: 0 }, { kind: 'fixed', budget: 0 }]), { fixed: 500, everyday: 200, fixedCount: 2, everydayCount: 1 });
 });
 
@@ -982,18 +982,36 @@ test('budgetStatus: fixed costs count toward the month only', async () => {
   const st = await BU.budgetStatus('2027-01-13', { settings, rows });
   eq([st.day.spent, st.day.left, st.day.level, st.day.fixed], [100, 20, 'near', 8000], 'day');
   eq([st.week.from, st.week.to, st.week.spent, st.week.left, st.week.level, st.week.daysLeft], ['2027-01-11', '2027-01-17', 700, 142, 'near', 5], 'week');
-  eq([st.month.spent, st.month.everyday, st.month.fixed, st.month.level, st.month.daysLeft], [9000, 1000, 8000, 'ok', 19], 'month');
+  eq([st.month.limit, st.month.spent, st.month.left, st.month.level, st.month.daysLeft], [3650, 1000, 2650, 'ok', 19], 'month = everyday only');
+  eq([st.total.limit, st.total.spent, st.total.everyday, st.total.fixed], [12650, 9000, 1000, 8000], 'total = everything');
+  eq([st.fixed.planned, st.fixed.paid, st.savings], [9000, 8000, 0]);
   eq([st.level, st.worst.key, st.hasFixed], ['near', 'day', true]);
   const note = BU.budgetNote(st, { today: '2027-01-13' });
   eq(note.level, 'near');
-  assert(/20 left today\. .*142 left this week\./.test(note.text), note.text);
+  assert(/Only \D*20 left today\. \D*2,650 left this month\./.test(note.text), note.text);
   const fixed = BU.budgetNote(st, { fixed: true, today: '2027-01-13' });
-  assert(fixed.level === 'ok' && /3,650 left this month\./.test(fixed.text), fixed.text);
+  assert(fixed.level === 'ok' && /Fixed costs: \D*8,000 of \D*9,000 paid this month\./.test(fixed.text), fixed.text);
   eq(BU.budgetNote(st, { today: '2027-02-01' }), null, 'no running period → no note');
   const over = await BU.budgetStatus('2027-01-13', { settings, rows: [...rows, { date: '2027-01-13', type: 'expense', amount: 50, category: 'other' }] });
   const o = BU.budgetNote(over, { today: '2027-01-13' });
-  assert(o.level === 'over' && /30 over today’s limit\. .*92 left this week\./.test(o.text), o.text);
+  assert(o.level === 'over' && /30 over today’s limit\. \D*2,600 left this month\./.test(o.text), o.text);
   eq(await BU.budgetStatus('2027-01-13', { settings: { targets: {} }, rows }), null, 'no limits → null');
+});
+
+test('the monthly total only warns without an everyday monthly limit', async () => {
+  const cats = [{ id: 'rent', kind: 'fixed', budget: 8000 }, { id: 'fun', budget: 2000 }];
+  const rows = [
+    { date: '2027-01-02', type: 'expense', amount: 8000, category: 'rent' },
+    { date: '2027-01-03', type: 'expense', amount: 500, category: 'fun' },
+  ];
+  // Rent paid: the total (10,000) is 85% used, but only a quarter of the everyday money is gone.
+  const st = await BU.budgetStatus('2027-01-03', { settings: { targets: { monthlyBudget: 10000 }, expenseCategories: cats }, rows });
+  eq([st.month.limit, st.month.level, st.total.level], [2000, 'ok', 'near'], 'monthly limit falls back to everyday category budgets');
+  eq(st.level, 'ok', 'total does not warn');
+  eq(BU.warnPeriods(st).map((p) => p.key), ['day', 'week', 'month']);
+  eq(BU.budgetNote(st, { today: '2027-01-03' }).level, 'ok');
+  const noEveryday = await BU.budgetStatus('2027-01-03', { settings: { targets: { monthlyBudget: 10000 }, expenseCategories: [cats[0]] }, rows });
+  eq([noEveryday.month.limit, noEveryday.level, noEveryday.worst.key], [0, 'near', 'total'], 'no everyday limit → the total warns');
 });
 
 test('budgetStatus reads the database; budgetSpend leaves fixed costs out', async () => {
@@ -1004,13 +1022,13 @@ test('budgetStatus reads the database; budgetSpend leaves fixed costs out', asyn
   await db.put('expenses', { date: TODAY, time: '10:00', type: 'expense', amount: 9000, category: 'rent' });
   const st = await BU.budgetStatus(TODAY);
   eq([st.day.spent, st.day.fixed, st.day.level], [150, 9000, 'ok']);
-  eq(st.month.spent, 9150);
+  eq([st.month.spent, st.total.spent], [150, 9150]);
   const m = await M.getDayMetrics(TODAY);
   eq([m.spend, m.budgetSpend], [9150, 150]);
   eq(BU.remindersOn(), true);
   await updateSettings({ budget: { reminders: false } });
   eq(BU.remindersOn(), false);
-  await updateSettings({ expenseCategories: DEFAULT_SETTINGS.expenseCategories, targets: { dailySpend: 0, weeklySpend: 0, monthlyBudget: 0 }, budget: { reminders: true } });
+  await updateSettings({ expenseCategories: DEFAULT_SETTINGS.expenseCategories, targets: { dailySpend: 0, weeklySpend: 0, monthlySpend: 0, monthlyBudget: 0 }, budget: { reminders: true } });
   await resetStores();
 });
 

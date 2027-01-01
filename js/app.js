@@ -1152,6 +1152,15 @@ async function registerServiceWorker() {
     reloading = true;
     location.reload();
   });
+  // A tapped notification asks an open window to show its page (when the worker can't navigate it itself).
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    const msg = e.data;
+    if (!msg || msg.type !== 'NAVIGATE' || typeof msg.url !== 'string') return;
+    try {
+      const u = new URL(msg.url, location.href);
+      if (u.origin === location.origin && u.hash.startsWith('#/')) location.hash = u.hash;
+    } catch (_) { /* ignore malformed */ }
+  });
   if (reg.waiting && navigator.serviceWorker.controller) showUpdateToast(reg.waiting);
   reg.addEventListener('updatefound', () => {
     const w = reg.installing;
